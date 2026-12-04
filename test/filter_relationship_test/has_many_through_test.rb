@@ -88,7 +88,7 @@ class HasManyThroughFilterTest < ActiveSupport::TestCase
           AND localities.record_id = accounts.id
         LEFT OUTER JOIN regions ON
           regions.id = localities.region_id
-        WHERE regions.id = 10
+        WHERE regions.id = 10 AND regions.id IS NOT NULL
       )
     SQL
   end

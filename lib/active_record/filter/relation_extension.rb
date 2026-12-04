@@ -32,9 +32,12 @@ module ActiveRecord::Filter::RelationExtension
     end
   end
 
-  # Internal: used for the semi-join subquery that matches a collection
-  # association. Joins the association at the top level of this relation.
-  def filter_with_inline_collection_joins(filters)
+  # :nodoc:
+  # Internal, not part of the public API. Mutates this relation (hence the bang)
+  # and is only meant for the throwaway relation that expand_filter_for_collection
+  # builds for the semi-join subquery: it joins the association at the top level of
+  # that relation instead of semi-joining it, which would recurse forever.
+  def filter_with_inline_collection_joins!(filters)
     @inline_collection_joins = true
     filter!(filters)
   end

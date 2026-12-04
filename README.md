@@ -348,16 +348,23 @@ Account.filter(photos: {format: 'jpg'}).to_sql
 # => "... WHERE accounts.id IN (
 # =>   SELECT accounts.id FROM accounts
 # =>   LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-# =>   WHERE photos.format = 'jpg')"
+# =>   WHERE photos.format = 'jpg' AND photos.id IS NOT NULL)"
 ```
 
-Each filter on a collection is its own "has a matching row" condition. Keys in
-the same hash (and the elements of one array) are tested against the same
-associated row, but separate `filter` calls are not:
+Because there is no join for the association in the outer query, SQL that refers
+to the association's table (`.where('photos.id > 0')`, `.order('photos.id')`,
+`.select('photos.format')`) will not find it. Add it yourself with
+`.joins(:photos)` if you need it.
+
+Each association filter on a collection is its own "has a matching row"
+condition. Only the conditions inside one association's value are tested against
+the same associated row. Repeating the association in another key, in another
+`filter` call, or in a top-level `AND`/`OR` array makes a separate condition:
 
 ```ruby
-Account.filter(photos: {format: 'jpg', tags: {overlaps: ['cute']}})  # one photo is a cute jpg
+Account.filter(photos: {format: 'jpg', tags: {overlaps: ['cute']}})      # one photo is a cute jpg
 Account.filter(photos: {format: 'jpg'}).filter(photos: {format: 'png'})  # has a jpg photo and has a png photo
+Account.filter(photos: {format: 'jpg'}, photo_ids: [42])                 # has a jpg photo and has photo 42
 ```
 
 Pass `true`/`false` (or `nil`, which means the same as `false`) against an
@@ -370,18 +377,27 @@ Account.filter(photos: false).to_sql  # accounts with no photos
 
 A `has_many` with a counter cache column (e.g. `photos_count`) answers this from
 the column. Without one, and for `has_and_belongs_to_many` and
-`has_many :through`, it uses the same semi-join, negated for `false`/`nil`.
+`has_many :through`, it uses the same semi-join, written `NOT EXISTS` for
+`false`/`nil`.
 
-Known limitation: filtering directly on a `has_and_belongs_to_many` join table
-(e.g. `regions_regions: {parent_id: 42}`) still uses a join and can still
-return a parent once per matching row. Filter through the association
-(`parents: {id: 42}`) instead.
+A condition that is true of `NULL` (`photos: {format: nil}`) matches a photo that
+exists with that value, not an account that has no photos.
+
+Known limitations, where a parent can still be returned once per matching row:
+
+- Filtering directly on a `has_and_belongs_to_many` join table (e.g.
+  `regions_regions: {parent_id: 42}`) still uses a join. Filter through the
+  association (`parents: {id: 42}`) instead.
+- A `filter_on` that declares `joins: :photos` still joins it.
+- An owner with a composite primary key falls back to the join.
 
 Sorting by a collection association is done by
 [activerecord-sort](https://github.com/malomalo/activerecord-sort). A `DISTINCT`
 is no longer needed after a collection filter, and activerecord-sort#24 (open)
-makes `.distinct` work after a relation sort. Combining a collection filter with
-a relation sort has not yet been tested against this change.
+makes `.distinct` work after a relation sort. Note that the sort's join sits
+outside the filter's subquery, so an aggregate sort sees all of the parent's
+associated rows, not only the ones the filter matched. Combining a collection
+filter with a relation sort has not been run against the real activerecord-sort.
 
 For a polymorphic association, scope it to a type with `as:`:
 

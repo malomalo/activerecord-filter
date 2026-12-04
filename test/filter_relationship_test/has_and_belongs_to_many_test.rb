@@ -101,6 +101,23 @@ class HABTMTest < ActiveSupport::TestCase
     assert_equal [], Region.filter(properties: nil, name: 'one').map(&:id)
   end
 
+  test '::filter :habtm => self-referential nesting' do
+    root = Region.create!(name: 'root')
+    a = Region.create!(name: 'a', parents: [root])
+    b = Region.create!(name: 'b', parents: [root])
+    # c reaches root through two different parents
+    c = Region.create!(name: 'c', parents: [a, b])
+    d = Region.create!(name: 'd', parents: [c])
+
+    assert_equal [c.id], Region.filter(parents: {parents: {name: 'root'}}).map(&:id)
+    assert_equal 1, Region.filter(parents: {parents: {name: 'root'}}).count
+    assert_equal [d.id], Region.filter(parents: {parents: {parents: {name: 'root'}}}).map(&:id)
+    assert_equal [a.id, b.id, c.id, d.id].sort, Region.filter(parents: true).map(&:id).sort
+    assert_equal [root.id], Region.filter(parents: nil).map(&:id)
+    # presence nested under an aliased table: has a parent that has no parents
+    assert_equal [a.id, b.id].sort, Region.filter(parents: {parents: false}).map(&:id).sort
+  end
+
   test '::filter :habtm => FILTER does not multiply parents matching through several rows' do
     p1 = Property.create!(name: 'Region A')
     p2 = Property.create!(name: 'Region B')
@@ -127,7 +144,7 @@ class HABTMTest < ActiveSupport::TestCase
         SELECT regions.id FROM regions
         LEFT OUTER JOIN properties_regions ON properties_regions.region_id = regions.id
         LEFT OUTER JOIN properties ON properties.id = properties_regions.property_id
-        WHERE properties.name = 'Property'
+        WHERE properties.name = 'Property' AND properties.id IS NOT NULL
       )
     SQL
   end
@@ -166,7 +183,7 @@ class HABTMTest < ActiveSupport::TestCase
         SELECT regions.id FROM regions
         LEFT OUTER JOIN regions_regions ON regions_regions.child_id = regions.id
         LEFT OUTER JOIN regions parents_regions ON parents_regions.id = regions_regions.parent_id
-        WHERE parents_regions.id = 42
+        WHERE parents_regions.id = 42 AND parents_regions.id IS NOT NULL
       )
     SQL
   end
