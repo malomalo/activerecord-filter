@@ -34,6 +34,64 @@
   `#>'{key}'` (the arel-extensions fix above). PostgreSQL const-folds the array
   back to `'{key}'::text[]`, so expression indexes written against the literal
   form still match.
+- **Breaking:** filtering on a collection association (`has_many`,
+  `has_and_belongs_to_many`, `has_many :through`) no longer adds a `LEFT OUTER
+  JOIN` for the association to the query. It matches with a semi-join
+  (`parent.id IN (SELECT parent.id ... WHERE ...)`) instead, so it only narrows
+  the parent rows and never multiplies them. See "Fixed". Two consequences:
+  - SQL you wrote that relied on that join no longer has the table to refer to,
+    e.g. `.filter(photos: {...}).where('photos.id > 0')`, `.order('photos.id')`
+    or `.select('photos.format')` now raise `missing FROM-clause entry for table
+    "photos"`. Add the join yourself (`.joins(:photos)`) for those.
+  - The generated SQL changed shape, so anything asserting on the exact SQL will
+    need updating.
+
+  `belongs_to` and `has_one` still join.
+- Each association filter on a collection is now its own "has a matching row"
+  condition. Previously, every filter on the same association shared one join, so
+  they all had to hold on the same associated row —
+  `filter(photos: {format: 'jpg'}).filter(photos: {format: 'png'})` could never
+  match. It now matches parents that have both. Only the conditions inside one
+  association's value (the keys of its hash, or the elements of its array) are
+  still tested against the same associated row; repeating the association in
+  another key (`photo_ids:`), in another `filter` call, or in a top-level
+  `AND`/`OR` array makes a separate condition.
+- A condition that is true of `NULL` (`photos: {format: nil}`) on a collection
+  now matches a row that exists with that value. It used to also match parents
+  with no associated rows at all, because they join as one all-`NULL` row.
+- A collection filter combined with a relation sort from
+  [activerecord-sort](https://github.com/malomalo/activerecord-sort) sorts over
+  all of the parent's associated rows, not just the ones the filter matched,
+  because the sort's join is outside the filter's subquery. Previously the two
+  shared a join, so an aggregate sort only saw the matching rows.
+
+### Fixed
+- A filter on a collection association returned the parent once per matching
+  associated row, which broke lists, pagination and counts; `.distinct` fixed
+  lists but `COUNT(*)` was still wrong. It now returns each parent once.
+- `nil`/`false`/`true` on a `has_and_belongs_to_many` association generated
+  invalid SQL (`missing FROM-clause entry`), and `nil` on a `has_many` did the
+  same. `has_many` and `has_many :through` presence filters also raised
+  `Not Supported` when there was no counter cache column. All collection
+  associations now support them: `true` means "has at least one", and
+  `false`/`nil` means "has none". A counter cache is still used when present.
+  "Has none" is written `NOT EXISTS` rather than `NOT IN`, which PostgreSQL does
+  not plan as an anti-join and which is quadratic on large tables.
+- Nesting through a self-referential `has_and_belongs_to_many`
+  (`parents: {parents: {...}}`, `parents: {parents: false}`) generated invalid SQL.
+
+Not fixed by this change:
+- Filtering directly on a `has_and_belongs_to_many` join table
+  (`regions_regions: {parent_id: 42}`) still uses a `LEFT OUTER JOIN` and can
+  still return a parent once per matching row. Filter through the association
+  (`parents: {id: 42}`) instead.
+- A `filter_on` declared with `joins: :photos` (or any association) still joins
+  it, so it can still multiply rows. An owner with a composite primary key
+  falls back to the join too, as the subquery selects a single key.
+- Combining a collection filter with a relation sort has not been run against the
+  real activerecord-sort. activerecord-sort#24 (open) is the sort-side
+  companion, making `.distinct` work after a relation sort; the combination was
+  only checked from the generated SQL.
 
 ### CI
 - Raise `max_connections` to 500 on the Postgres and MySQL jobs. The ActiveRecord

@@ -42,6 +42,20 @@ class BelongsToPolymorphicFilterTest < ActiveSupport::TestCase
   
   class Country < ActiveRecord::Base
     has_many :properties
+    has_many :regional_properties, as: :region, class_name: 'BelongsToPolymorphicFilterTest::Property'
+  end
+
+  test "::filter collection beyond a polymorphic belongs_to does not multiply" do
+    [Property, Country].each(&:delete_all)
+    country = Country.create!(name: 'country')
+    matching = 2.times.map { Property.create!(name: 'match', region: country) }
+    Property.create!(name: 'other', region: Country.create!(name: 'elsewhere'))
+
+    query = Property.filter(region: {as: 'BelongsToPolymorphicFilterTest::Country', regional_properties: {name: 'match'}})
+
+    # each property of the matching country exactly once, not once per matching sibling
+    assert_equal matching.map(&:id).sort, query.map(&:id).sort
+    assert_equal 2, query.count
   end
 
   test "::filter :belongs_to => {ID: VALUE}" do

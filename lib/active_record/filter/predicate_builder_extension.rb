@@ -7,16 +7,45 @@ module ActiveRecord::Filter::PredicateBuilderExtension
   extend ActiveSupport::Concern
 
   include ActiveRecord::Filter::RangeHelper
-  
+
+  # :nodoc:
+  # Internal. Set on the root builder of a semi-join subquery only (see
+  # expand_filter_for_collection). Child builders never inherit it.
+  attr_accessor :inline_collection_joins
+
   class_methods do
-    def filter_joins(klass, filters)
-      custom = []
-      [build_filter_joins(klass, filters, [], custom), custom]
+    # Collection associations (has_many, habtm, has_many :through) are matched
+    # with a semi-join (`pk IN (subquery)`) rather than a JOIN, because a JOIN
+    # returns the parent once per matching associated row. Both the join side
+    # (build_filter_joins) and the predicate side (expand_filter_for_relationship)
+    # ask this one question so they always agree on whether a join exists.
+    #
+    # Returns :semi to filter the associated rows, :presence to ask whether there
+    # are any (nil/true/false), or nil to use a plain join: not a collection, or
+    # an owner with a composite primary key (the subquery selects a single key).
+    def collection_filter_mode(reflection, value)
+      return unless reflection.collection? && reflection.active_record.primary_key.is_a?(String)
+
+      presence_value?(value) ? :presence : :semi
     end
 
-    def build_filter_joins(klass, filters, relations=[], custom=[])
+    # nil/true/false ask whether the association has any rows rather than
+    # filtering the rows it has.
+    def presence_value?(value)
+      value.nil? || value == true || value == false || value == 'true' || value == 'false'
+    end
+
+    # inline_collection_joins: join collection associations at the top level
+    # instead of semi-joining them. Used only by the semi-join subquery itself,
+    # which is where the join belongs.
+    def filter_joins(klass, filters, inline_collection_joins: false)
+      custom = []
+      [build_filter_joins(klass, filters, [], custom, inline_collection_joins), custom]
+    end
+
+    def build_filter_joins(klass, filters, relations=[], custom=[], inline_collection_joins=false)
       if filters.is_a?(Array)
-        filters.each { |f| build_filter_joins(klass, f, relations, custom) }.compact
+        filters.each { |f| build_filter_joins(klass, f, relations, custom, inline_collection_joins) }.compact
       elsif filters.is_a?(Hash)
         filters.each do |key, value|
           if klass.filters.has_key?(key.to_sym)
@@ -46,7 +75,9 @@ module ActiveRecord::Filter::PredicateBuilderExtension
                 relations << js
               end
             end
-           elsif reflection = klass._reflections[key.to_sym]
+          elsif !inline_collection_joins && (reflection = klass._reflections[key.to_sym]) && collection_filter_mode(reflection, value)
+            # Matched by a semi-join subquery (or a presence check); nothing to join.
+          elsif reflection = klass._reflections[key.to_sym]
             if value.is_a?(Hash)
               relations << if reflection.polymorphic?
                 value = value.dup
@@ -75,11 +106,12 @@ module ActiveRecord::Filter::PredicateBuilderExtension
                   reflection.name => build_filter_joins(reflection.klass, v, [], custom)
                 }
               end
-            elsif value != true && value != false && value != 'true' && value != 'false' && !value.nil?
+            elsif !presence_value?(value)
               relations << reflection.name
             end
           elsif !klass.columns_hash.has_key?(key.to_s) && key.to_s.end_with?('_ids') && reflection = klass._reflections[key.to_s.gsub(/_ids$/, 's').to_sym]
-            relations << reflection.name
+            # `_ids` filters are built as {id: value}, so they semi-join too.
+            relations << reflection.name if inline_collection_joins || !collection_filter_mode(reflection, {id: value})
           elsif reflection = klass.reflect_on_all_associations(:has_and_belongs_to_many).find {|r| r.join_table == key.to_s && value.keys.first.to_s == r.association_foreign_key.to_s }
             reflection = klass._reflections[klass._reflections[reflection.name].send(:delegate_reflection).options[:through]]
             relations << { reflection.name => build_filter_joins(reflection.klass, value) }
@@ -311,19 +343,14 @@ module ActiveRecord::Filter::PredicateBuilderExtension
   def expand_filter_for_relationship(relation, value, relation_trail, alias_tracker)
     case relation.macro
     when :has_many
-      if value == true || value == 'true'
-        counter_cache_column_name = relation.counter_cache_column || "#{relation.plural_name}_count"
-        if relation.active_record.column_names.include?(counter_cache_column_name.to_s)
+      # A counter cache answers presence without a subquery. Without one, fall
+      # through to the semi-join below.
+      counter_cache_column_name = (relation.counter_cache_column || "#{relation.plural_name}_count").to_s
+      if relation.active_record.column_names.include?(counter_cache_column_name)
+        if value == true || value == 'true'
           return table.arel_table[counter_cache_column_name.to_sym].gt(0)
-        else
-          raise "Not Supported: #{relation.name}"
-        end
-      elsif value == false || value == 'false'
-        counter_cache_column_name = relation.counter_cache_column || "#{relation.plural_name}_count"
-        if relation.active_record.column_names.include?(counter_cache_column_name.to_s)
+        elsif value == false || value == 'false' || value.nil?
           return table.arel_table[counter_cache_column_name.to_sym].eq(0)
-        else
-          raise "Not Supported: #{relation.name}"
         end
       end
 
@@ -333,6 +360,13 @@ module ActiveRecord::Filter::PredicateBuilderExtension
       elsif value == false || value == 'false' || value.nil?
         return table.arel_table[relation.foreign_key].eq(nil)
       end
+    end
+
+    case inline_collection_joins ? nil : self.class.collection_filter_mode(relation, value)
+    when :semi
+      return expand_filter_for_collection(relation, value)
+    when :presence
+      return expand_filter_for_collection_presence(relation, value == true || value == 'true')
     end
 
     if relation.polymorphic?
@@ -354,6 +388,54 @@ module ActiveRecord::Filter::PredicateBuilderExtension
       builder.build_from_filter_hash(value, relation_trail + [relation.name], alias_tracker)
     end
 
+  end
+
+  # owner.pk IN (SELECT owner.pk FROM owner <joined association> WHERE <filter>)
+  #
+  # The subquery is the same filter run against an unscoped owner relation, with
+  # the association joined inside it. That keeps every nested, custom and
+  # through-association behaviour identical to the join form while the outer
+  # query's row count is never multiplied.
+  def expand_filter_for_collection(relation, value)
+    pk = relation.active_record.primary_key
+    table.arel_table[pk].in(collection_subquery(relation, value).arel)
+  end
+
+  # The association is LEFT JOINed inside the subquery (an INNER JOIN would break
+  # OR across associations), so an owner with no associated rows still produces
+  # one all-NULL row. A predicate that is true of NULLs (`path: nil`, a nested
+  # `parents: false`) would match it, so unless the filter already asks for it, the
+  # associated primary key must be present: the filter matches an existing row.
+  def collection_subquery(relation, value, require_row: true)
+    owner = relation.active_record
+    filters = { relation.name => value }
+    associated_pk = relation.klass.primary_key
+    if require_row && associated_pk.is_a?(String)
+      filters = [filters, 'AND', { relation.name => { associated_pk => true } }]
+    end
+
+    owner.unscoped.select(owner.arel_table[owner.primary_key]).filter_with_inline_collection_joins!(filters)
+  end
+
+  # Presence of a collection: "has at least one row" is the semi-join on the
+  # associated primary key being non-null (the association is LEFT JOINed inside
+  # the subquery).
+  #
+  # "Has none" is written NOT EXISTS over that subquery as a derived table, not
+  # NOT (pk IN (...)): PostgreSQL never turns NOT IN into an anti-join, and when
+  # the subquery (one row per associated row) is too big to hash it re-scans it
+  # for every owner row, which is quadratic. NOT EXISTS plans as an anti-join.
+  def expand_filter_for_collection_presence(relation, present)
+    associated_pk = relation.klass.primary_key
+    raise "Not Supported: #{relation.name}" unless associated_pk.is_a?(String)
+
+    owner_pk = relation.active_record.primary_key
+    subquery = collection_subquery(relation, { associated_pk => true }, require_row: false)
+    return table.arel_table[owner_pk].in(subquery.arel) if present
+
+    matches = subquery.arel.as('collection_matches')
+    Arel::SelectManager.new.from(matches).project(Arel.sql('1')).
+      where(matches[owner_pk].eq(table.arel_table[owner_pk])).exists.not
   end
 
   def expand_filter_for_join_table(relation, value, relation_trail, alias_tracker)

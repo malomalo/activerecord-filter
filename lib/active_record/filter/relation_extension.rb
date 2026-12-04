@@ -32,8 +32,18 @@ module ActiveRecord::Filter::RelationExtension
     end
   end
 
+  # :nodoc:
+  # Internal, not part of the public API. Mutates this relation (hence the bang)
+  # and is only meant for the throwaway relation that expand_filter_for_collection
+  # builds for the semi-join subquery: it joins the association at the top level of
+  # that relation instead of semi-joining it, which would recurse forever.
+  def filter_with_inline_collection_joins!(filters)
+    @inline_collection_joins = true
+    filter!(filters)
+  end
+
   def filter!(filters)
-    js = ActiveRecord::PredicateBuilder.filter_joins(klass, filters)
+    js = ActiveRecord::PredicateBuilder.filter_joins(klass, filters, inline_collection_joins: !!@inline_collection_joins)
     js.flatten.each do |j|
       if j.is_a?(String)
         joins!(j)
@@ -48,7 +58,14 @@ module ActiveRecord::Filter::RelationExtension
   end
 
   def filter_clause_factory
-    @filter_clause_factory ||= ActiveRecord::Filter::FilterClauseFactory.new(klass, predicate_builder)
+    @filter_clause_factory ||= begin
+      builder = predicate_builder
+      if @inline_collection_joins
+        builder = builder.dup
+        builder.inline_collection_joins = true
+      end
+      ActiveRecord::Filter::FilterClauseFactory.new(klass, builder)
+    end
   end
 
   if ActiveRecord.version >= "8.1"

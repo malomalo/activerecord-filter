@@ -69,13 +69,83 @@ class HABTMTest < ActiveSupport::TestCase
   #   SQL
   # end
 
+  # Tests in this class share one database; the row-level tests below assume
+  # nothing else is in these tables.
+  setup do
+    [Region, Property].each(&:delete_all)
+    ActiveRecord::Base.connection.execute('DELETE FROM properties_regions')
+  end
+
+  test '::filter :habtm => nil/BOOL' do
+    p1 = Property.create!(name: 'p1')
+    p2 = Property.create!(name: 'p2')
+    both = Region.create!(name: 'both', properties: [p1, p2])
+    one = Region.create!(name: 'one', properties: [p1])
+    none = Region.create!(name: 'none')
+
+    [false, 'false', nil].each do |value|
+      query = Region.filter(properties: value)
+      assert_equal [none.id], query.map(&:id), "properties: #{value.inspect}"
+      assert_equal 1, query.count
+    end
+
+    [true, 'true'].each do |value|
+      query = Region.filter(properties: value)
+      assert_equal [both.id, one.id].sort, query.map(&:id).sort, "properties: #{value.inspect}"
+      assert_equal 2, query.count
+    end
+
+    # Combines with other filters
+    assert_equal [one.id], Region.filter(properties: true, name: 'one').map(&:id)
+    assert_equal [none.id], Region.filter(properties: nil, name: 'none').map(&:id)
+    assert_equal [], Region.filter(properties: nil, name: 'one').map(&:id)
+  end
+
+  test '::filter :habtm => self-referential nesting' do
+    root = Region.create!(name: 'root')
+    a = Region.create!(name: 'a', parents: [root])
+    b = Region.create!(name: 'b', parents: [root])
+    # c reaches root through two different parents
+    c = Region.create!(name: 'c', parents: [a, b])
+    d = Region.create!(name: 'd', parents: [c])
+
+    assert_equal [c.id], Region.filter(parents: {parents: {name: 'root'}}).map(&:id)
+    assert_equal 1, Region.filter(parents: {parents: {name: 'root'}}).count
+    assert_equal [d.id], Region.filter(parents: {parents: {parents: {name: 'root'}}}).map(&:id)
+    assert_equal [a.id, b.id, c.id, d.id].sort, Region.filter(parents: true).map(&:id).sort
+    assert_equal [root.id], Region.filter(parents: nil).map(&:id)
+    # presence nested under an aliased table: has a parent that has no parents
+    assert_equal [a.id, b.id].sort, Region.filter(parents: {parents: false}).map(&:id).sort
+  end
+
+  test '::filter :habtm => FILTER does not multiply parents matching through several rows' do
+    p1 = Property.create!(name: 'Region A')
+    p2 = Property.create!(name: 'Region B')
+    p3 = Property.create!(name: 'Other')
+    both = Region.create!(name: 'both', properties: [p1, p2])
+    one = Region.create!(name: 'one', properties: [p1])
+    Region.create!(name: 'other', properties: [p3])
+    Region.create!(name: 'none')
+
+    query = Region.filter(properties: {name: {ilike: 'Region%'}})
+
+    assert_equal [both.id, one.id].sort, query.map(&:id).sort
+    assert_equal 2, query.count
+    assert_equal 2, query.distinct.count
+    assert_equal [2], query.distinct.pluck(Arel.sql('COUNT(*)'))
+    assert_equal [both.id, one.id].sort, query.limit(2).map(&:id).sort
+  end
+
   test '::filter :habtm_with_with_self => FILTER' do
     query = HABTMTest::Region.filter(properties: {name: 'Property'})
-    assert_equal(<<-SQL.strip.gsub(/\s+/, ' '), query.to_sql.strip.gsub('"', ''))
+    assert_sql(<<-SQL, query)
       SELECT regions.* FROM regions
-      LEFT OUTER JOIN properties_regions ON properties_regions.region_id = regions.id
-      LEFT OUTER JOIN properties ON properties.id = properties_regions.property_id
-      WHERE properties.name = 'Property'
+      WHERE regions.id IN (
+        SELECT regions.id FROM regions
+        LEFT OUTER JOIN properties_regions ON properties_regions.region_id = regions.id
+        LEFT OUTER JOIN properties ON properties.id = properties_regions.property_id
+        WHERE properties.name = 'Property' AND properties.id IS NOT NULL
+      )
     SQL
   end
 
@@ -107,12 +177,14 @@ class HABTMTest < ActiveSupport::TestCase
 
   test '::filter :habtm_with_with_self => FILTER ON JOIN TABLE RELATION' do
     query = HABTMTest::Region.filter(parents: { id: 42 })
-    assert_equal(<<-SQL.strip.gsub(/\s+/, ' '), query.to_sql.strip.gsub('"', ''))
+    assert_sql(<<-SQL, query)
       SELECT regions.* FROM regions
-      LEFT OUTER JOIN regions_regions ON regions_regions.child_id = regions.id
-      LEFT OUTER JOIN regions parents_regions ON parents_regions.id = regions_regions.parent_id
-
-      WHERE parents_regions.id = 42
+      WHERE regions.id IN (
+        SELECT regions.id FROM regions
+        LEFT OUTER JOIN regions_regions ON regions_regions.child_id = regions.id
+        LEFT OUTER JOIN regions parents_regions ON parents_regions.id = regions_regions.parent_id
+        WHERE parents_regions.id = 42 AND parents_regions.id IS NOT NULL
+      )
     SQL
   end
 
