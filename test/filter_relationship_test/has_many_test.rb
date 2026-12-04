@@ -63,74 +63,160 @@ class HasManyFilterTest < ActiveSupport::TestCase
     SQL
   end
 
+  # Tests in this class share one database; the row-level tests below assume
+  # nothing else is in these tables.
+  setup do
+    [Photo, Property, Account].each(&:delete_all)
+  end
+
+  # properties has no photos_count column, so there is no counter cache to use.
+  test "::filter has_many: nil/BOOL without a counter cache" do
+    with_two = Property.create!(name: 'with two')
+    2.times { Photo.create!(property: with_two) }
+    with_one = Property.create!(name: 'with one')
+    Photo.create!(property: with_one)
+    without = Property.create!(name: 'without')
+
+    [false, 'false', nil].each do |value|
+      query = Property.filter(photos: value)
+      assert_equal [without.id], query.map(&:id), "photos: #{value.inspect}"
+      assert_equal 1, query.count
+    end
+
+    [true, 'true'].each do |value|
+      query = Property.filter(photos: value)
+      assert_equal [with_two.id, with_one.id].sort, query.map(&:id).sort, "photos: #{value.inspect}"
+      assert_equal 2, query.count
+    end
+
+    assert_sql(<<-SQL, Property.filter(photos: false))
+      SELECT properties.* FROM properties
+      WHERE NOT (properties.id IN (
+        SELECT properties.id FROM properties
+        LEFT OUTER JOIN photos ON photos.property_id = properties.id
+        WHERE photos.id IS NOT NULL
+      ))
+    SQL
+  end
+
+  test "::filter has_many: nil/BOOL still uses the counter cache when there is one" do
+    assert_sql(<<-SQL, Account.filter(photos: nil))
+      SELECT accounts.* FROM accounts WHERE accounts.photos_count = 0
+    SQL
+  end
+
+  test "::filter has_many: FILTER does not multiply parents matching through several rows" do
+    both = Account.create!(name: 'both')
+    both.photos.create!(format: 'jpg')
+    both.photos.create!(format: 'jpg')
+    one = Account.create!(name: 'one')
+    one.photos.create!(format: 'jpg')
+    other = Account.create!(name: 'other')
+    other.photos.create!(format: 'png')
+    Account.create!(name: 'none')
+
+    query = Account.filter(photos: {format: 'jpg'})
+
+    assert_equal [both.id, one.id].sort, query.map(&:id).sort
+    assert_equal 2, query.count
+    assert_equal 2, query.distinct.count
+    assert_equal [2], query.distinct.pluck(Arel.sql('COUNT(*)'))
+    assert_equal [both.id, one.id].sort, query.limit(2).map(&:id).sort
+  end
+
   test "::filter has_many: FILTER" do
     query = Account.filter(photos: {format: 'jpg'})
-    assert_equal(<<-SQL.strip.gsub(/\s+/, ' '), query.to_sql.strip.gsub('"', ''))
+    assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
-      LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-      WHERE photos.format = 'jpg'
+      WHERE accounts.id IN (
+        SELECT accounts.id FROM accounts
+        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        WHERE photos.format = 'jpg'
+      )
     SQL
-    
+
     query = Account.filter(photos: {tags: {overlaps: ['cute']}})
-    assert_equal(<<-SQL.strip.gsub(/\s+/, ' '), query.to_sql.strip.gsub('"', ''))
+    assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
-      LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-      WHERE photos.tags && '{cute}'
+      WHERE accounts.id IN (
+        SELECT accounts.id FROM accounts
+        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        WHERE photos.tags && '{cute}'
+      )
     SQL
   end
 
   test "::filter nested relationships" do
     query = Account.filter(photos: {property: {name: 'Name'}})
-    assert_equal(<<-SQL.strip.gsub(/\s+/, ' '), query.to_sql.strip.gsub('"', ''))
+    assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
-      LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-      LEFT OUTER JOIN properties ON properties.id = photos.property_id
-      WHERE properties.name = 'Name'
+      WHERE accounts.id IN (
+        SELECT accounts.id FROM accounts
+        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        LEFT OUTER JOIN properties ON properties.id = photos.property_id
+        WHERE properties.name = 'Name'
+      )
     SQL
 
     query = Account.filter(photos: [ { property: { name: 'Name' } } ])
-    assert_equal(<<-SQL.strip.gsub(/\s+/, ' '), query.to_sql.strip.gsub('"', ''))
+    assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
-      LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-      LEFT OUTER JOIN properties ON properties.id = photos.property_id
-      WHERE properties.name = 'Name'
+      WHERE accounts.id IN (
+        SELECT accounts.id FROM accounts
+        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        LEFT OUTER JOIN properties ON properties.id = photos.property_id
+        WHERE properties.name = 'Name'
+      )
     SQL
 
+    # Both conditions stay inside one subquery, so they must hold on the same photo.
     query = Account.filter(photos: [ { property: { name: 'Name' } }, { account: { name: 'Person' } } ])
-    assert_equal(<<-SQL.strip.gsub(/\s+/, ' '), query.to_sql.strip.gsub('"', ''))
+    assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
-      LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-      LEFT OUTER JOIN properties ON properties.id = photos.property_id
-      LEFT OUTER JOIN accounts accounts_photos ON accounts_photos.id = photos.account_id
-      WHERE properties.name = 'Name'
-        AND accounts_photos.name = 'Person'
+      WHERE accounts.id IN (
+        SELECT accounts.id FROM accounts
+        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        LEFT OUTER JOIN properties ON properties.id = photos.property_id
+        LEFT OUTER JOIN accounts accounts_photos ON accounts_photos.id = photos.account_id
+        WHERE properties.name = 'Name'
+          AND accounts_photos.name = 'Person'
+      )
     SQL
   end
 
   test "::filter has_many: INT" do
     query = Account.filter(photos: 1)
-    assert_equal(<<-SQL.strip.gsub(/\s+/, ' '), query.to_sql.strip.gsub('"', ''))
+    assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
-      LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-      WHERE photos.id = 1
+      WHERE accounts.id IN (
+        SELECT accounts.id FROM accounts
+        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        WHERE photos.id = 1
+      )
     SQL
   end
 
   test "::filter has_many_ids: INT" do
     query = Account.filter(photo_ids: 1)
-    assert_equal(<<-SQL.strip.gsub(/\s+/, ' '), query.to_sql.strip.gsub('"', ''))
+    assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
-      LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-      WHERE photos.id = 1
+      WHERE accounts.id IN (
+        SELECT accounts.id FROM accounts
+        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        WHERE photos.id = 1
+      )
     SQL
   end
 
   test "::filter has_many_ids: [INT]" do
     query = Account.filter(photo_ids: [1, 2])
-    assert_equal(<<-SQL.strip.gsub(/\s+/, ' '), query.to_sql.strip.gsub('"', ''))
+    assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
-      LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-      WHERE photos.id IN (1, 2)
+      WHERE accounts.id IN (
+        SELECT accounts.id FROM accounts
+        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        WHERE photos.id IN (1, 2)
+      )
     SQL
   end
 
@@ -204,23 +290,43 @@ class HasManyFilterTest < ActiveSupport::TestCase
     SQL
   end
 
-  test "::filter chained calls with string and symbol keys reuse the same join" do
+  # Each filter call on a collection is its own "has a matching row" condition,
+  # so string and symbol keys behave identically and neither shares a row.
+  test "::filter chained calls with string and symbol keys are independent conditions" do
     query = Account.filter('photos' => {'format' => 'jpg'}).filter(photos: {format: 'png'})
-    assert_equal(<<-SQL.strip.gsub(/\s+/, ' '), query.to_sql.strip.gsub('"', ''))
+    assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
-      LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-      WHERE photos.format = 'jpg' AND photos.format = 'png'
+      WHERE accounts.id IN (
+        SELECT accounts.id FROM accounts
+        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        WHERE photos.format = 'jpg'
+      ) AND accounts.id IN (
+        SELECT accounts.id FROM accounts
+        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        WHERE photos.format = 'png'
+      )
     SQL
+
+    both = Account.create!(name: 'both')
+    both.photos.create!(format: 'jpg')
+    both.photos.create!(format: 'png')
+    only_jpg = Account.create!(name: 'only jpg')
+    only_jpg.photos.create!(format: 'jpg')
+
+    assert_equal [both.id], query.map(&:id)
   end
 
   test "::filter has_many filter_on" do
     query = Account.filter(photos: {no_properties_where_state_is_null: true})
 
-    assert_equal(<<-SQL.strip.gsub(/\s+/, ' '), query.to_sql.strip.gsub('"', ''))
+    assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
-      LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-      LEFT OUTER JOIN properties ON properties.id = photos.property_id AND properties.state IS NULL
-      WHERE properties.id IS NULL
+      WHERE accounts.id IN (
+        SELECT accounts.id FROM accounts
+        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        LEFT OUTER JOIN properties ON properties.id = photos.property_id AND properties.state IS NULL
+        WHERE properties.id IS NULL
+      )
     SQL
   end
 

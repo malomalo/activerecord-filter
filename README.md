@@ -330,7 +330,7 @@ operation, or an unknown unit raises `ActiveRecord::UnkownFilterError`.
 
 It can also filter across associations. Any association (`belongs_to`,
 `has_many`, `has_one`, `has_and_belongs_to_many`, `has_many :through`) can be
-nested, and the join is added for you:
+nested. Single-valued associations (`belongs_to`, `has_one`) are joined for you:
 
 ```ruby
 Photo.filter(property: {name: 'Empire State'}).to_sql
@@ -338,12 +338,50 @@ Photo.filter(property: {name: 'Empire State'}).to_sql
 # => "... WHERE properties.name = 'Empire State'"
 ```
 
-Pass `true`/`false` against an association to filter on its presence:
+Collection associations (`has_many`, `has_and_belongs_to_many`,
+`has_many :through`) are matched with a semi-join instead, so a parent that
+matches through several associated rows is returned once, and `count` and
+pagination stay correct without `DISTINCT`:
+
+```ruby
+Account.filter(photos: {format: 'jpg'}).to_sql
+# => "... WHERE accounts.id IN (
+# =>   SELECT accounts.id FROM accounts
+# =>   LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+# =>   WHERE photos.format = 'jpg')"
+```
+
+Each filter on a collection is its own "has a matching row" condition. Keys in
+the same hash (and the elements of one array) are tested against the same
+associated row, but separate `filter` calls are not:
+
+```ruby
+Account.filter(photos: {format: 'jpg', tags: {overlaps: ['cute']}})  # one photo is a cute jpg
+Account.filter(photos: {format: 'jpg'}).filter(photos: {format: 'png'})  # has a jpg photo and has a png photo
+```
+
+Pass `true`/`false` (or `nil`, which means the same as `false`) against an
+association to filter on its presence:
 
 ```ruby
 Account.filter(photos: true).to_sql   # accounts that have photos
 Account.filter(photos: false).to_sql  # accounts with no photos
 ```
+
+A `has_many` with a counter cache column (e.g. `photos_count`) answers this from
+the column. Without one, and for `has_and_belongs_to_many` and
+`has_many :through`, it uses the same semi-join, negated for `false`/`nil`.
+
+Known limitation: filtering directly on a `has_and_belongs_to_many` join table
+(e.g. `regions_regions: {parent_id: 42}`) still uses a join and can still
+return a parent once per matching row. Filter through the association
+(`parents: {id: 42}`) instead.
+
+Sorting by a collection association is done by
+[activerecord-sort](https://github.com/malomalo/activerecord-sort). A `DISTINCT`
+is no longer needed after a collection filter, and activerecord-sort#24 (open)
+makes `.distinct` work after a relation sort. Combining a collection filter with
+a relation sort has not yet been tested against this change.
 
 For a polymorphic association, scope it to a type with `as:`:
 

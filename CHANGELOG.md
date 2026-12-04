@@ -35,6 +35,41 @@
   back to `'{key}'::text[]`, so expression indexes written against the literal
   form still match.
 
+- Filtering on a collection association (`has_many`, `has_and_belongs_to_many`,
+  `has_many :through`) now matches with a semi-join
+  (`parent.id IN (SELECT parent.id ... WHERE ...)`) instead of `LEFT OUTER JOIN`s,
+  so it only narrows the parent rows and never multiplies them. See "Fixed".
+  `belongs_to` and `has_one` still join.
+- Each `filter` call on a collection association is now an independent "has a
+  matching row" condition. Previously, repeated filters on the same association
+  shared one join, so they had to hold on the same associated row —
+  `filter(photos: {format: 'jpg'}).filter(photos: {format: 'png'})` could never
+  match. It now matches parents that have both. Conditions inside a single
+  `filter` call (the keys of one hash, or the elements of one array) are still
+  tested against the same associated row.
+- The generated SQL for collection filters changed shape (a subquery rather
+  than joins), so anything asserting on the exact SQL will need updating.
+
+### Fixed
+- A filter on a collection association returned the parent once per matching
+  associated row, which broke lists, pagination and counts; `.distinct` fixed
+  lists but `COUNT(*)` was still wrong. It now returns each parent once.
+- `nil`/`false`/`true` on a `has_and_belongs_to_many` association generated
+  invalid SQL (`missing FROM-clause entry`), and `nil` on a `has_many` did the
+  same. `has_many` and `has_many :through` presence filters also raised
+  `Not Supported` when there was no counter cache column. All collection
+  associations now support them: `true` means "has at least one", and
+  `false`/`nil` means "has none". A counter cache is still used when present.
+
+### Known issues
+- Filtering directly on a `has_and_belongs_to_many` join table
+  (`regions_regions: {parent_id: 42}`) still uses a `LEFT OUTER JOIN` and can
+  still return a parent once per matching row. Filter through the association
+  instead. Not yet fixed.
+- Combining a collection filter with a relation sort from activerecord-sort has
+  not been tested against this change. activerecord-sort#24 (open) is the sort-side
+  companion, making `.distinct` work after a relation sort.
+
 ### CI
 - Raise `max_connections` to 500 on the Postgres and MySQL jobs. The ActiveRecord
   suite can exhaust the 100-slot PGDG default depending on the minitest seed,
