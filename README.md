@@ -346,10 +346,28 @@ pagination stay correct without `DISTINCT`:
 ```ruby
 Account.filter(photos: {format: 'jpg'}).to_sql
 # => "... WHERE accounts.id IN (
-# =>   SELECT accounts.id FROM accounts
-# =>   LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-# =>   WHERE photos.format = 'jpg' AND photos.id IS NOT NULL)"
+# =>   SELECT photos.account_id FROM photos
+# =>   WHERE photos.format = 'jpg')"
+
+Region.filter(properties: {name: 'Empire State'}).to_sql
+# => "... WHERE regions.id IN (
+# =>   SELECT properties_regions.region_id FROM properties
+# =>   INNER JOIN properties_regions ON properties.id = properties_regions.property_id
+# =>   WHERE properties.name = 'Empire State')"
 ```
+
+The subquery reads only the associated rows (and, for
+`has_and_belongs_to_many` or a single-step `has_many :through`, the join or
+through table), with the association's scope, the associated class's default
+scope, its STI type and any `as:` type applied as they are in a join. A few
+cases instead run the filter against the parent table with the association
+joined inside the subquery (`accounts.id IN (SELECT accounts.id FROM accounts
+LEFT OUTER JOIN photos ...)`), which matches the same rows but reads the parent
+table twice: a `has_many :through` of another `:through` or with `source_type:`,
+an association scope that takes the owner as an argument, a composite key, an
+association scope that joins or eager loads, a `:through` whose filter joins
+the through table a second time, and a filter that uses a `filter_on` declared
+with `joins:`.
 
 Because there is no join for the association in the outer query, SQL that refers
 to the association's table (`.where('photos.id > 0')`, `.order('photos.id')`,

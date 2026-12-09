@@ -35,6 +35,36 @@ module ActiveRecord::Filter::PredicateBuilderExtension
       value.nil? || value == true || value == false || value == 'true' || value == 'false'
     end
 
+    # Whether filtering `klass` by `filters` uses a `filter_on` that declares
+    # `joins:`, at the top level or through a belongs_to/has_one. Such a join is
+    # written against whichever table the filter used to be joined from, so the
+    # child-side collection subquery does not use it. Collections nested inside
+    # are their own subqueries and decide for themselves.
+    def filter_uses_custom_joins?(klass, filters)
+      if filters.is_a?(Array)
+        filters.any? { |f| filter_uses_custom_joins?(klass, f) }
+      elsif filters.is_a?(Hash)
+        filters.any? do |key, value|
+          if (custom = klass.filters[key])
+            !custom[:joins].nil?
+          elsif (reflection = klass._reflections[key.to_sym]) && !reflection.collection? && (value.is_a?(Hash) || value.is_a?(Array))
+            if reflection.polymorphic?
+              as = value.is_a?(Hash) && (value[:as] || value['as'])
+              join_klass = as.is_a?(String) ? as.safe_constantize : nil
+              # Can't tell which class, so assume the worst.
+              join_klass.nil? || filter_uses_custom_joins?(join_klass, value.except(:as, 'as'))
+            else
+              filter_uses_custom_joins?(reflection.klass, value)
+            end
+          else
+            false
+          end
+        end
+      else
+        false
+      end
+    end
+
     # inline_collection_joins: join collection associations at the top level
     # instead of semi-joining them. Used only by the semi-join subquery itself,
     # which is where the join belongs.
@@ -390,17 +420,31 @@ module ActiveRecord::Filter::PredicateBuilderExtension
 
   end
 
-  # owner.pk IN (SELECT owner.pk FROM owner <joined association> WHERE <filter>)
+  # owner.<key> IN (SELECT <column pointing at the owner> FROM <associated rows> WHERE <filter>)
   #
-  # The subquery is the same filter run against an unscoped owner relation, with
-  # the association joined inside it. That keeps every nested, custom and
-  # through-association behaviour identical to the join form while the outer
-  # query's row count is never multiplied.
+  # There are two ways to build the subquery. They match the same rows.
+  #
+  # The child side (child_side_subquery) runs the filter against the associated
+  # class and selects the column that points back at the owner, so the owner
+  # table is not read a second time:
+  #
+  #   accounts.id IN (SELECT photos.account_id FROM photos WHERE photos.format = 'jpg')
+  #
+  # The owner side (collection_subquery) runs the filter against an unscoped
+  # owner relation with the association LEFT JOINed inside it. It is the
+  # fallback for associations the child side does not handle.
   def expand_filter_for_collection(relation, value)
-    pk = relation.active_record.primary_key
-    table.arel_table[pk].in(collection_subquery(relation, value).arel)
+    if (child_side = child_side_subquery(relation, value))
+      owner_key, subquery, _ = child_side
+      table.arel_table[owner_key].in(subquery.arel)
+    else
+      pk = relation.active_record.primary_key
+      table.arel_table[pk].in(collection_subquery(relation, value).arel)
+    end
   end
 
+  # The owner-side subquery, used when child_side_subquery returns nil.
+  #
   # The association is LEFT JOINed inside the subquery (an INNER JOIN would break
   # OR across associations), so an owner with no associated rows still produces
   # one all-NULL row. A predicate that is true of NULLs (`path: nil`, a nested
@@ -417,25 +461,148 @@ module ActiveRecord::Filter::PredicateBuilderExtension
     owner.unscoped.select(owner.arel_table[owner.primary_key]).filter_with_inline_collection_joins!(filters)
   end
 
-  # Presence of a collection: "has at least one row" is the semi-join on the
-  # associated primary key being non-null (the association is LEFT JOINed inside
-  # the subquery).
+  # The child-side subquery: the filter (nil for a presence check) run against
+  # the associated class, selecting the key that points back at the owner.
+  # Returns [owner key column, subquery relation, selected column name], or nil
+  # when the association is not one it handles, in which case the caller uses
+  # the owner-side subquery.
+  #
+  # Handled:
+  #
+  # * has_many (including `as:`, `primary_key:`, `foreign_key:`):
+  #     SELECT photos.account_id FROM photos WHERE <filter>
+  # * has_and_belongs_to_many, and has_many :through with a single through
+  #   association: the target joined to the through table, selecting the
+  #   through table's key back to the owner:
+  #     SELECT properties_regions.region_id FROM properties
+  #     INNER JOIN properties_regions ON properties.id = properties_regions.property_id
+  #     WHERE <filter>
+  #
+  # The conditions the association's join would carry (its scope, the
+  # associated class's default scope, its STI type, the `as:` type) are built
+  # with the same reflection calls as Rails' join_scope; only the condition
+  # that ties the first table to the owner is left out, because it becomes the
+  # outer `IN`. Every row in the subquery is a real associated row, so the
+  # NULL-row guard collection_subquery needs does not apply.
+  #
+  # Not handled, falls back: nested :through chains and `source_type:`, an
+  # association scope that takes the owner as an argument, composite keys, a
+  # scope that joins or eager loads, a filter that uses a `filter_on` with
+  # `joins:`, and a :through whose target and through tables are the same table
+  # or whose filter would join the through table again.
+  def child_side_subquery(relation, value)
+    owner = relation.active_record
+    # HABTM is a has_many :through an anonymous join model; that is the
+    # reflection Rails joins with.
+    reflection = relation.macro == :has_and_belongs_to_many ? owner._reflect_on_association(relation.name) : relation
+    return unless reflection
+
+    chain = reflection.chain
+    return unless chain.size == 1 || chain.size == 2
+    return if chain.any? { |r| r.is_a?(ActiveRecord::Reflection::PolymorphicReflection) }
+    return if reflection.constraints.any? { |s| s.arity > 0 }
+    return unless chain.all? { |r| r.join_primary_key.is_a?(String) && r.join_foreign_key.is_a?(String) }
+
+    target = reflection.klass
+    # An empty Hash/Array builds no condition; leave it to the owner side, which
+    # handles it as it always has.
+    return if (value.is_a?(Hash) || value.is_a?(Array)) && value.empty?
+    return if !value.nil? && self.class.filter_uses_custom_joins?(target, value)
+
+    # The first hop from the owner: the child of a has_many, the through table
+    # of a HABTM or :through.
+    first = chain.last
+    first_table = first.klass.arel_table
+    # The subquery is a relation on the target, which already carries the
+    # target's STI type condition.
+    first_scope = association_join_scope(first, first_table, owner, type_condition: chain.size != 1)
+    return unless first_scope
+
+    if chain.size == 1
+      subquery = target.unscoped.select(first_table[first.join_primary_key])
+      subquery.where!(first_scope.where_clause.ast) unless first_scope.where_clause.empty?
+    else
+      last = chain.first
+      target_table = target.arel_table
+      return if target_table.name == first_table.name
+
+      target_scope = association_join_scope(last, target_table, first.klass, type_condition: false)
+      return unless target_scope
+
+      on = target_table[last.join_primary_key].eq(first_table[last.join_foreign_key])
+      on = on.and(first_scope.where_clause.ast) unless first_scope.where_clause.empty?
+      subquery = target.unscoped.select(first_table[first.join_primary_key]).
+        joins(target_table.join(first_table, Arel::Nodes::InnerJoin).on(on).join_sources)
+      subquery.where!(target_scope.where_clause.ast) unless target_scope.where_clause.empty?
+    end
+
+    unless value.nil?
+      # A bare value (`photos: 1`) means the associated id, as in build_from_filter_hash.
+      subquery.filter!(value.is_a?(Hash) || value.is_a?(Array) ? value : { id: value })
+    end
+
+    # The through table is joined under its own name, which the filter's
+    # predicates do not know about. If the filter joins that table again (and
+    # so under an alias), give up rather than risk a predicate on the wrong one.
+    if chain.size == 2
+      joined = subquery.arel.join_sources.map do |join|
+        case join.left
+        when Arel::Table then join.left.name
+        when Arel::Nodes::TableAlias then join.left.relation.respond_to?(:name) ? join.left.relation.name : :unknown
+        else :unknown
+        end
+      end
+      return if joined.include?(:unknown) || joined.count(first_table.name) != 1
+    end
+
+    [first.join_foreign_key, subquery, first.join_primary_key]
+  end
+
+  # The conditions Rails' Reflection#join_scope puts on `table` when it joins
+  # `reflection` from `foreign_klass`, without the key condition that ties it to
+  # the foreign table: the association's scope, the class's default scope, the
+  # polymorphic `as:` type, and (unless the caller already has it) the STI type.
+  # nil if the scope does anything other than add conditions (joins, eager
+  # loading).
+  def association_join_scope(reflection, table, foreign_klass, type_condition: true)
+    klass = reflection.klass
+    predicate_builder = klass.predicate_builder.with(ActiveRecord::TableMetadata.new(klass, table))
+    scope = reflection.klass_join_scope(table, predicate_builder)
+    scope.where!(reflection.type => foreign_klass.polymorphic_name) if reflection.type
+    reflection.join_scopes(table, predicate_builder).inject(scope, &:merge!)
+    scope.where!(klass.send(:type_condition, table)) if type_condition && klass.finder_needs_type_condition?
+
+    return if [scope.joins_values, scope.left_outer_joins_values, scope.includes_values, scope.eager_load_values].any?(&:present?)
+    return unless scope.from_clause.empty?
+
+    scope
+  end
+
+  # Presence of a collection. "Has at least one" is `owner.key IN (<subquery>)`
+  # with no filter.
   #
   # "Has none" is written NOT EXISTS over that subquery as a derived table, not
-  # NOT (pk IN (...)): PostgreSQL never turns NOT IN into an anti-join, and when
+  # NOT (key IN (...)): PostgreSQL never turns NOT IN into an anti-join, and when
   # the subquery (one row per associated row) is too big to hash it re-scans it
   # for every owner row, which is quadratic. NOT EXISTS plans as an anti-join.
+  # The derived table keeps the subquery's own table names out of the
+  # correlation, so a self-referential or aliased owner is still referenced
+  # correctly.
   def expand_filter_for_collection_presence(relation, present)
-    associated_pk = relation.klass.primary_key
-    raise "Not Supported: #{relation.name}" unless associated_pk.is_a?(String)
+    if (child_side = child_side_subquery(relation, nil))
+      owner_key, subquery, column = child_side
+    else
+      associated_pk = relation.klass.primary_key
+      raise "Not Supported: #{relation.name}" unless associated_pk.is_a?(String)
 
-    owner_pk = relation.active_record.primary_key
-    subquery = collection_subquery(relation, { associated_pk => true }, require_row: false)
-    return table.arel_table[owner_pk].in(subquery.arel) if present
+      owner_key = column = relation.active_record.primary_key
+      subquery = collection_subquery(relation, { associated_pk => true }, require_row: false)
+    end
+    return table.arel_table[owner_key].in(subquery.arel) if present
 
     matches = subquery.arel.as('collection_matches')
     Arel::SelectManager.new.from(matches).project(Arel.sql('1')).
-      where(matches[owner_pk].eq(table.arel_table[owner_pk])).exists.not
+      where(matches[column].eq(table.arel_table[owner_key])).exists.not
   end
 
   def expand_filter_for_join_table(relation, value, relation_trail, alias_tracker)

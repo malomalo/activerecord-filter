@@ -36,9 +36,19 @@
   form still match.
 - **Breaking:** filtering on a collection association (`has_many`,
   `has_and_belongs_to_many`, `has_many :through`) no longer adds a `LEFT OUTER
-  JOIN` for the association to the query. It matches with a semi-join
-  (`parent.id IN (SELECT parent.id ... WHERE ...)`) instead, so it only narrows
-  the parent rows and never multiplies them. See "Fixed". Two consequences:
+  JOIN` for the association to the query. It matches with a semi-join instead,
+  so it only narrows the parent rows and never multiplies them. See "Fixed".
+  The subquery reads the associated rows and selects the key that points back
+  at the parent, without reading the parent table again
+  (`accounts.id IN (SELECT photos.account_id FROM photos WHERE ...)`; for
+  `has_and_belongs_to_many` and a single-step `has_many :through`, the target
+  joined to the join or through table). A `has_many :through` of another
+  `:through`, one with `source_type:`, an association scope that takes the
+  owner as an argument, a composite key, an association scope that joins or
+  eager loads, a `:through` whose filter joins the through table a second
+  time, and a filter that uses a `filter_on` with `joins:` use
+  `parent.id IN (SELECT parent.id FROM parent LEFT OUTER JOIN ... WHERE ...)`
+  instead. Both forms match the same rows. Two consequences:
   - SQL you wrote that relied on that join no longer has the table to refer to,
     e.g. `.filter(photos: {...}).where('photos.id > 0')`, `.order('photos.id')`
     or `.select('photos.format')` now raise `missing FROM-clause entry for table

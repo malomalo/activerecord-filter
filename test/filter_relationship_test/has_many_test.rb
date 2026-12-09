@@ -5,6 +5,7 @@ class HasManyFilterTest < ActiveSupport::TestCase
   schema do
     create_table "accounts", force: :cascade do |t|
       t.string   "name",                 limit: 255
+      t.string   "code"
       t.integer  'photos_count', null: false, default: 0
     end
 
@@ -13,6 +14,10 @@ class HasManyFilterTest < ActiveSupport::TestCase
       t.integer  "property_id"
       t.string   "format",                 limit: 255
       t.string   "tags", array: true, default: [], null: false
+      t.string   "account_code"
+      t.boolean  "hidden", null: false, default: false
+      t.string   "owner_type"
+      t.integer  "owner_id"
     end
     create_table "properties" do |t|
       t.string   "name",                    limit: 255
@@ -22,11 +27,15 @@ class HasManyFilterTest < ActiveSupport::TestCase
 
   class Account < ActiveRecord::Base
     has_many :photos
+    has_many :attachments, as: :owner, class_name: 'HasManyFilterTest::Photo'
+    has_many :coded_photos, -> { where(hidden: false) }, class_name: 'HasManyFilterTest::Photo', primary_key: :code, foreign_key: :account_code
+    has_many :named_photos, ->(account) { where(format: account.name) }, class_name: 'HasManyFilterTest::Photo'
   end
 
   class Photo < ActiveRecord::Base
     belongs_to :account, counter_cache: true
     belongs_to :property
+    belongs_to :owner, polymorphic: true
     filter_on :no_properties_where_state_is_null, "LEFT OUTER JOIN \"properties\" ON \"properties\".\"id\" = \"photos\".\"property_id\" AND \"properties\".\"state\" IS NULL" do |klass, table, key, value, join_dependency|
       Property.arel_table['id'].eq(nil)
     end
@@ -90,17 +99,20 @@ class HasManyFilterTest < ActiveSupport::TestCase
     end
 
     # NOT EXISTS, not NOT IN: PostgreSQL only plans the former as an anti-join,
-    # and NOT IN over a large subquery is quadratic.
+    # and NOT IN over a large subquery is quadratic. Only photos is read.
     assert_sql(<<-SQL, Property.filter(photos: false))
       SELECT properties.* FROM properties
       WHERE NOT (EXISTS (
         SELECT 1 FROM (
-          SELECT properties.id FROM properties
-          LEFT OUTER JOIN photos ON photos.property_id = properties.id
-          WHERE photos.id IS NOT NULL
+          SELECT photos.property_id FROM photos
         ) collection_matches
-        WHERE collection_matches.id = properties.id
+        WHERE collection_matches.property_id = properties.id
       ))
+    SQL
+
+    assert_sql(<<-SQL, Property.filter(photos: true))
+      SELECT properties.* FROM properties
+      WHERE properties.id IN (SELECT photos.property_id FROM photos)
     SQL
   end
 
@@ -184,9 +196,8 @@ class HasManyFilterTest < ActiveSupport::TestCase
     assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
       WHERE accounts.id IN (
-        SELECT accounts.id FROM accounts
-        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-        WHERE photos.format = 'jpg' AND photos.id IS NOT NULL
+        SELECT photos.account_id FROM photos
+        WHERE photos.format = 'jpg'
       )
     SQL
 
@@ -194,9 +205,8 @@ class HasManyFilterTest < ActiveSupport::TestCase
     assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
       WHERE accounts.id IN (
-        SELECT accounts.id FROM accounts
-        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-        WHERE photos.tags && '{cute}' AND photos.id IS NOT NULL
+        SELECT photos.account_id FROM photos
+        WHERE photos.tags && '{cute}'
       )
     SQL
   end
@@ -206,10 +216,9 @@ class HasManyFilterTest < ActiveSupport::TestCase
     assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
       WHERE accounts.id IN (
-        SELECT accounts.id FROM accounts
-        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        SELECT photos.account_id FROM photos
         LEFT OUTER JOIN properties ON properties.id = photos.property_id
-        WHERE properties.name = 'Name' AND photos.id IS NOT NULL
+        WHERE properties.name = 'Name'
       )
     SQL
 
@@ -217,10 +226,9 @@ class HasManyFilterTest < ActiveSupport::TestCase
     assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
       WHERE accounts.id IN (
-        SELECT accounts.id FROM accounts
-        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        SELECT photos.account_id FROM photos
         LEFT OUTER JOIN properties ON properties.id = photos.property_id
-        WHERE properties.name = 'Name' AND photos.id IS NOT NULL
+        WHERE properties.name = 'Name'
       )
     SQL
 
@@ -229,13 +237,11 @@ class HasManyFilterTest < ActiveSupport::TestCase
     assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
       WHERE accounts.id IN (
-        SELECT accounts.id FROM accounts
-        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+        SELECT photos.account_id FROM photos
         LEFT OUTER JOIN properties ON properties.id = photos.property_id
-        LEFT OUTER JOIN accounts accounts_photos ON accounts_photos.id = photos.account_id
+        LEFT OUTER JOIN accounts ON accounts.id = photos.account_id
         WHERE properties.name = 'Name'
-          AND accounts_photos.name = 'Person'
-          AND photos.id IS NOT NULL
+          AND accounts.name = 'Person'
       )
     SQL
   end
@@ -245,9 +251,8 @@ class HasManyFilterTest < ActiveSupport::TestCase
     assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
       WHERE accounts.id IN (
-        SELECT accounts.id FROM accounts
-        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-        WHERE photos.id = 1 AND photos.id IS NOT NULL
+        SELECT photos.account_id FROM photos
+        WHERE photos.id = 1
       )
     SQL
   end
@@ -257,9 +262,8 @@ class HasManyFilterTest < ActiveSupport::TestCase
     assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
       WHERE accounts.id IN (
-        SELECT accounts.id FROM accounts
-        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-        WHERE photos.id = 1 AND photos.id IS NOT NULL
+        SELECT photos.account_id FROM photos
+        WHERE photos.id = 1
       )
     SQL
   end
@@ -269,9 +273,8 @@ class HasManyFilterTest < ActiveSupport::TestCase
     assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
       WHERE accounts.id IN (
-        SELECT accounts.id FROM accounts
-        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-        WHERE photos.id IN (1, 2) AND photos.id IS NOT NULL
+        SELECT photos.account_id FROM photos
+        WHERE photos.id IN (1, 2)
       )
     SQL
   end
@@ -353,13 +356,11 @@ class HasManyFilterTest < ActiveSupport::TestCase
     assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
       WHERE accounts.id IN (
-        SELECT accounts.id FROM accounts
-        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-        WHERE photos.format = 'jpg' AND photos.id IS NOT NULL
+        SELECT photos.account_id FROM photos
+        WHERE photos.format = 'jpg'
       ) AND accounts.id IN (
-        SELECT accounts.id FROM accounts
-        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-        WHERE photos.format = 'png' AND photos.id IS NOT NULL
+        SELECT photos.account_id FROM photos
+        WHERE photos.format = 'png'
       )
     SQL
 
@@ -372,6 +373,57 @@ class HasManyFilterTest < ActiveSupport::TestCase
     assert_equal [both.id], query.map(&:id)
   end
 
+  # The subquery reads photos only; accounts is not read a second time.
+  test "::filter has_many: as: selects the owner id and checks the owner type" do
+    account = Account.create!(name: 'account')
+    Photo.create!(owner: account, format: 'jpg')
+    Photo.create!(owner: account, format: 'jpg')
+    # same id under another owner type
+    other = Account.create!(name: 'other')
+    Photo.create!(owner_type: 'HasManyFilterTest::Property', owner_id: other.id, format: 'jpg')
+    Account.create!(name: 'none')
+  
+    assert_sql(<<-SQL, Account.filter(attachments: {format: 'jpg'}))
+      SELECT accounts.* FROM accounts
+      WHERE accounts.id IN (
+        SELECT photos.owner_id FROM photos
+        WHERE photos.owner_type = 'HasManyFilterTest::Account' AND photos.format = 'jpg'
+      )
+    SQL
+    assert_equal [account.id], Account.filter(attachments: {format: 'jpg'}).map(&:id)
+    assert_equal [account.id], Account.filter(attachments: true).map(&:id)
+    assert_equal (Account.pluck(:id) - [account.id]).sort, Account.filter(attachments: false).map(&:id).sort
+  end
+  
+  test "::filter has_many: the association scope, primary_key: and foreign_key: apply" do
+    account = Account.create!(name: 'coded', code: 'A1')
+    Photo.create!(account_code: 'A1', format: 'jpg')
+    hidden_only = Account.create!(name: 'hidden', code: 'B2')
+    Photo.create!(account_code: 'B2', format: 'jpg', hidden: true)
+    # account_id points at hidden_only, but this association goes by code
+    Photo.create!(account_id: hidden_only.id, format: 'jpg')
+  
+    query = Account.filter(coded_photos: {format: 'jpg'})
+    assert_sql(<<-SQL, query)
+      SELECT accounts.* FROM accounts
+      WHERE accounts.code IN (
+        SELECT photos.account_code FROM photos
+        WHERE photos.hidden = FALSE AND photos.format = 'jpg'
+      )
+    SQL
+    assert_equal [account.id], query.map(&:id)
+    assert_equal [account.id], Account.filter(coded_photos: true).map(&:id)
+    assert_equal [hidden_only.id], Account.filter(coded_photos: false).map(&:id)
+  end
+  
+  # The join form already raised for this; the filter still does.
+  test "::filter has_many: a scope that takes the owner still raises" do
+    assert_raises(ArgumentError) { Account.filter(named_photos: {format: 'jpg'}).to_a }
+    assert_raises(ArgumentError) { Account.filter(named_photos: true).to_a }
+  end
+  
+  # A filter_on that declares joins: keeps the owner-side subquery; its join
+  # was written to be added to the owner's query.
   test "::filter has_many filter_on" do
     query = Account.filter(photos: {no_properties_where_state_is_null: true})
 

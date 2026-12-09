@@ -141,10 +141,9 @@ class HABTMTest < ActiveSupport::TestCase
     assert_sql(<<-SQL, query)
       SELECT regions.* FROM regions
       WHERE regions.id IN (
-        SELECT regions.id FROM regions
-        LEFT OUTER JOIN properties_regions ON properties_regions.region_id = regions.id
-        LEFT OUTER JOIN properties ON properties.id = properties_regions.property_id
-        WHERE properties.name = 'Property' AND properties.id IS NOT NULL
+        SELECT properties_regions.region_id FROM properties
+        INNER JOIN properties_regions ON properties.id = properties_regions.property_id
+        WHERE properties.name = 'Property'
       )
     SQL
   end
@@ -175,15 +174,43 @@ class HABTMTest < ActiveSupport::TestCase
     SQL
   end
 
-  test '::filter :habtm_with_with_self => FILTER ON JOIN TABLE RELATION' do
-    query = HABTMTest::Region.filter(parents: { id: 42 })
-    assert_sql(<<-SQL, query)
+  # The correlation is outside the derived table, so the subquery's own
+  # `regions` does not capture it.
+  test '::filter :habtm => false on a self-referential HABTM reads only the target and join table' do
+    assert_sql(<<-SQL, Region.filter(parents: false))
+      SELECT regions.* FROM regions
+      WHERE NOT (EXISTS (
+        SELECT 1 FROM (
+          SELECT regions_regions.child_id FROM regions
+          INNER JOIN regions_regions ON regions.id = regions_regions.parent_id
+        ) collection_matches
+        WHERE collection_matches.child_id = regions.id
+      ))
+    SQL
+  end
+
+  # The target's filter joins regions_regions again, under an alias the
+  # filter's predicates would not know, so this keeps the owner-side subquery.
+  test '::filter :habtm => a filter that joins the join table again falls back' do
+    assert_sql(<<-SQL, Region.filter(parents: {regions_regions: {parent_id: 42}}))
       SELECT regions.* FROM regions
       WHERE regions.id IN (
         SELECT regions.id FROM regions
         LEFT OUTER JOIN regions_regions ON regions_regions.child_id = regions.id
         LEFT OUTER JOIN regions parents_regions ON parents_regions.id = regions_regions.parent_id
-        WHERE parents_regions.id = 42 AND parents_regions.id IS NOT NULL
+        WHERE regions_regions.parent_id = 42 AND parents_regions.id IS NOT NULL
+      )
+    SQL
+  end
+
+  test '::filter :habtm_with_with_self => FILTER ON JOIN TABLE RELATION' do
+    query = HABTMTest::Region.filter(parents: { id: 42 })
+    assert_sql(<<-SQL, query)
+      SELECT regions.* FROM regions
+      WHERE regions.id IN (
+        SELECT regions_regions.child_id FROM regions
+        INNER JOIN regions_regions ON regions.id = regions_regions.parent_id
+        WHERE regions.id = 42
       )
     SQL
   end

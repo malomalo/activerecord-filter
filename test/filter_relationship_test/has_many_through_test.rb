@@ -11,6 +11,7 @@ class HasManyThroughFilterTest < ActiveSupport::TestCase
       t.string   "record_type"
       t.integer  "record_id"
       t.integer  "region_id"
+      t.boolean  "active", null: false, default: true
     end
     
     create_table "regions" do |t|
@@ -21,6 +22,8 @@ class HasManyThroughFilterTest < ActiveSupport::TestCase
   class Account < ActiveRecord::Base
     has_many :localities, as: :record
     has_many :regions, through: :localities
+    has_many :active_regions, -> { where(localities: {active: true}) }, through: :localities, source: :region
+    has_many :region_localities, through: :regions, source: :localities
   end
 
   class Locality < ActiveRecord::Base
@@ -76,19 +79,57 @@ class HasManyThroughFilterTest < ActiveSupport::TestCase
     assert_equal [both.id, one.id].sort, query.limit(2).map(&:id).sort
   end
 
+  # A scope on the :through association that refers to the through table.
+  test "::filter has_many_through: the association scope applies" do
+    r1 = Region.create!(name: 'Region A')
+    r2 = Region.create!(name: 'Region B')
+    active = Account.create!(name: 'active')
+    Locality.create!(record_type: Account.polymorphic_name, record_id: active.id, region: r1)
+    inactive = Account.create!(name: 'inactive')
+    Locality.create!(record_type: Account.polymorphic_name, record_id: inactive.id, region: r2, active: false)
+
+    query = Account.filter(active_regions: {name: {ilike: 'Region%'}})
+    assert_sql(<<-SQL, query)
+      SELECT accounts.* FROM accounts
+      WHERE accounts.id IN (
+        SELECT localities.record_id FROM regions
+        INNER JOIN localities ON regions.id = localities.region_id
+          AND localities.record_type = 'HasManyThroughFilterTest::Account'
+        WHERE localities.active = TRUE AND regions.name ILIKE 'Region%'
+      )
+    SQL
+    assert_equal [active.id], query.map(&:id)
+    assert_equal [active.id], Account.filter(active_regions: true).map(&:id)
+    assert_equal [inactive.id], Account.filter(active_regions: false).map(&:id)
+  end
+
+  # A :through of a :through has a longer chain than the child side handles.
+  test "::filter nested has_many_through falls back to the owner-side subquery" do
+    assert_sql(<<-SQL, Account.filter(region_localities: {id: 10}))
+      SELECT accounts.* FROM accounts
+      WHERE accounts.id IN (
+        SELECT accounts.id FROM accounts
+        LEFT OUTER JOIN localities localities_accounts_join ON
+          localities_accounts_join.record_type = 'HasManyThroughFilterTest::Account'
+          AND localities_accounts_join.record_id = accounts.id
+        LEFT OUTER JOIN regions ON regions.id = localities_accounts_join.region_id
+        LEFT OUTER JOIN localities ON localities.region_id = regions.id
+        WHERE localities.id = 10 AND localities.id IS NOT NULL
+      )
+    SQL
+  end
+
   # TODO: Optimize this test to use the foreign_key instead of doing the extra join when where is only on id
   test "::filter has_many_through_polymorhic_ids: id" do
     query = Account.filter(region_ids: 10)
     assert_sql(<<-SQL, query)
       SELECT accounts.* FROM accounts
       WHERE accounts.id IN (
-        SELECT accounts.id FROM accounts
-        LEFT OUTER JOIN localities ON
-          localities.record_type = 'HasManyThroughFilterTest::Account'
-          AND localities.record_id = accounts.id
-        LEFT OUTER JOIN regions ON
+        SELECT localities.record_id FROM regions
+        INNER JOIN localities ON
           regions.id = localities.region_id
-        WHERE regions.id = 10 AND regions.id IS NOT NULL
+          AND localities.record_type = 'HasManyThroughFilterTest::Account'
+        WHERE regions.id = 10
       )
     SQL
   end
