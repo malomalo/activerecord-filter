@@ -35,6 +35,20 @@ module ActiveRecord::Filter::PredicateBuilderExtension
       value.nil? || value == true || value == false || value == 'true' || value == 'false'
     end
 
+    # `key` names the join table of one of klass's has_and_belongs_to_many
+    # associations, and the filter starts with that association's
+    # association_foreign_key (`addresses_buildings: {address_id: 1}`). Returns
+    # the has_many Rails defines from the owner to the HABTM's anonymous join
+    # model, which is what the filter is matched through, or nil.
+    def join_table_reflection(klass, key, value)
+      return unless value.is_a?(Hash)
+
+      habtm = klass.reflect_on_all_associations(:has_and_belongs_to_many).find do |r|
+        r.join_table == key.to_s && value.keys.first.to_s == r.association_foreign_key.to_s
+      end
+      habtm && klass._reflect_on_association(habtm.name).through_reflection
+    end
+
     # Whether filtering `klass` by `filters` uses a `filter_on` that declares
     # `joins:`, at the top level or through a belongs_to/has_one. Such a join is
     # written against whichever table the filter used to be joined from, so the
@@ -142,9 +156,14 @@ module ActiveRecord::Filter::PredicateBuilderExtension
           elsif !klass.columns_hash.has_key?(key.to_s) && key.to_s.end_with?('_ids') && reflection = klass._reflections[key.to_s.gsub(/_ids$/, 's').to_sym]
             # `_ids` filters are built as {id: value}, so they semi-join too.
             relations << reflection.name if inline_collection_joins || !collection_filter_mode(reflection, {id: value})
-          elsif reflection = klass.reflect_on_all_associations(:has_and_belongs_to_many).find {|r| r.join_table == key.to_s && value.keys.first.to_s == r.association_foreign_key.to_s }
-            reflection = klass._reflections[klass._reflections[reflection.name].send(:delegate_reflection).options[:through]]
-            relations << { reflection.name => build_filter_joins(reflection.klass, value) }
+          elsif reflection = join_table_reflection(klass, key, value)
+            # A filter on the join table is a filter on the has_many to the join
+            # model, so it is semi-joined like any other collection. The join is
+            # only for the owner-side subquery's own top level (and owners with a
+            # composite key), where the predicate side joins it as well.
+            if inline_collection_joins || !collection_filter_mode(reflection, value)
+              relations << { reflection.name => build_filter_joins(reflection.klass, value) }
+            end
           else
             {key => value}
           end
@@ -203,8 +222,10 @@ module ActiveRecord::Filter::PredicateBuilderExtension
         expand_filter_for_relationship(relation, value, relation_trail, alias_tracker)
       elsif key.to_s.end_with?('_ids') && relation = klass.reflect_on_association(key.to_s.gsub(/_ids$/, 's'))
         expand_filter_for_relationship(relation, {id: value}, relation_trail, alias_tracker)
-      elsif relation = klass.reflect_on_all_associations(:has_and_belongs_to_many).find {|r| r.join_table == key.to_s && value.keys.first.to_s == r.association_foreign_key.to_s }
-        expand_filter_for_join_table(relation, value, relation_trail, alias_tracker)
+      elsif relation = self.class.join_table_reflection(klass, key, value)
+        # `addresses_buildings: {address_id: 1}` reads only the join table:
+        #   buildings.id IN (SELECT addresses_buildings.building_id FROM addresses_buildings WHERE ...)
+        expand_filter_for_relationship(relation, value, relation_trail, alias_tracker)
       else
         raise ActiveRecord::UnkownFilterError.new("Unkown filter \"#{key}\" for #{klass}.")
       end
@@ -603,16 +624,6 @@ module ActiveRecord::Filter::PredicateBuilderExtension
     matches = subquery.arel.as('collection_matches')
     Arel::SelectManager.new.from(matches).project(Arel.sql('1')).
       where(matches[column].eq(table.arel_table[owner_key])).exists.not
-  end
-
-  def expand_filter_for_join_table(relation, value, relation_trail, alias_tracker)
-    relation = relation.active_record._reflections[relation.active_record._reflections[relation.name].send(:delegate_reflection).options[:through]]
-    builder = new_predicate_builder_extension(
-      relation.klass,
-      alias_tracker.aliased_table_for_relation(relation_trail + [relation.name], relation.klass.arel_table) { relation.alias_candidate(table.arel_table.name || relation.klass.arel_table) },
-      relation
-    )
-    builder.build_from_filter_hash(value, relation_trail + [relation.name], alias_tracker)
   end
 
   if ActiveRecord.version >= "8.1"

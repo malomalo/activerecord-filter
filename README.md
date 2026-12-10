@@ -401,11 +401,19 @@ the column. Without one, and for `has_and_belongs_to_many` and
 A condition that is true of `NULL` (`photos: {format: nil}`) matches a photo that
 exists with that value, not an account that has no photos.
 
+A `has_and_belongs_to_many` join table can be filtered directly, by its name,
+when the filter starts with the association's foreign key. It is semi-joined
+the same way, reading only the join table (the associated row is not checked):
+
+```ruby
+Region.filter(regions_regions: {parent_id: 42}).to_sql
+# => "... WHERE regions.id IN (
+# =>   SELECT regions_regions.child_id FROM regions_regions
+# =>   WHERE regions_regions.parent_id = 42)"
+```
+
 Known limitations, where a parent can still be returned once per matching row:
 
-- Filtering directly on a `has_and_belongs_to_many` join table (e.g.
-  `regions_regions: {parent_id: 42}`) still uses a join. Filter through the
-  association (`parents: {id: 42}`) instead.
 - A `filter_on` that declares `joins: :photos` still joins it.
 - An owner with a composite primary key falls back to the join.
 

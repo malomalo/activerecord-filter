@@ -90,11 +90,21 @@
 - Nesting through a self-referential `has_and_belongs_to_many`
   (`parents: {parents: {...}}`, `parents: {parents: false}`) generated invalid SQL.
 
-Not fixed by this change:
 - Filtering directly on a `has_and_belongs_to_many` join table
-  (`regions_regions: {parent_id: 42}`) still uses a `LEFT OUTER JOIN` and can
-  still return a parent once per matching row. Filter through the association
-  (`parents: {id: 42}`) instead.
+  (`regions_regions: {parent_id: 42}`) returned the parent once per matching
+  join row. It is now semi-joined like the association, reading only the join
+  table: `regions.id IN (SELECT regions_regions.child_id FROM regions_regions
+  WHERE regions_regions.parent_id = 42)`. As with other collection filters, a
+  condition true of `NULL` (`{parent_id: 42, kind: nil}`) now matches only an
+  existing join row with that value, not a parent with no join rows, and
+  nesting it (`parents: {regions_regions: {parent_id: 42}}`) now filters the
+  nested association's own join rows. The semi-join changes in this release had
+  also broken it with `missing FROM-clause entry` when the join table has the
+  name Rails gives the `has_and_belongs_to_many`'s hidden `has_many`, which is
+  the case for a default join table between un-namespaced models
+  (`Building.filter(addresses_buildings: {address_id: 1})`).
+
+Not fixed by this change:
 - A `filter_on` declared with `joins: :photos` (or any association) still joins
   it, so it can still multiply rows. An owner with a composite primary key
   falls back to the join too, as the subquery selects a single key.
