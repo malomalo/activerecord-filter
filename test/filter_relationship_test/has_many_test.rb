@@ -422,20 +422,23 @@ class HasManyFilterTest < ActiveSupport::TestCase
     assert_raises(ArgumentError) { Account.filter(named_photos: true).to_a }
   end
   
-  # A filter_on that declares joins: keeps the owner-side subquery; its join
-  # was written to be added to the owner's query.
+  # A filter_on that declares joins: can't be used in the subquery; its join
+  # was written to be added to the owner's query. It raises unless the query
+  # joins the association, whose join it then uses.
   test "::filter has_many filter_on" do
-    query = Account.filter(photos: {no_properties_where_state_is_null: true})
+    error = assert_raises(ActiveRecord::UnkownFilterError) do
+      Account.filter(photos: {no_properties_where_state_is_null: true}).to_sql
+    end
+    assert_match(/HasManyFilterTest::Account#photos: the filter uses a filter_on declared with joins:/, error.message)
 
-    assert_sql(<<-SQL, query)
+    expected = <<-SQL
       SELECT accounts.* FROM accounts
-      WHERE accounts.id IN (
-        SELECT accounts.id FROM accounts
-        LEFT OUTER JOIN photos ON photos.account_id = accounts.id
-        LEFT OUTER JOIN properties ON properties.id = photos.property_id AND properties.state IS NULL
-        WHERE properties.id IS NULL AND photos.id IS NOT NULL
-      )
+      INNER JOIN photos ON photos.account_id = accounts.id
+      LEFT OUTER JOIN properties ON properties.id = photos.property_id AND properties.state IS NULL
+      WHERE properties.id IS NULL
     SQL
+    assert_sql(expected, Account.joins(:photos).filter(photos: {no_properties_where_state_is_null: true}))
+    assert_sql(expected, Account.filter(photos: {no_properties_where_state_is_null: true}).joins(:photos))
   end
 
   # test "::filter :has_many with lambda" do

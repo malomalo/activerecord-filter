@@ -359,20 +359,103 @@ Region.filter(properties: {name: 'Empire State'}).to_sql
 The subquery reads only the associated rows (and, for
 `has_and_belongs_to_many` or a single-step `has_many :through`, the join or
 through table), with the association's scope, the associated class's default
-scope, its STI type and any `as:` type applied as they are in a join. A few
-cases instead run the filter against the parent table with the association
-joined inside the subquery (`accounts.id IN (SELECT accounts.id FROM accounts
-LEFT OUTER JOIN photos ...)`), which matches the same rows but reads the parent
-table twice: a `has_many :through` of another `:through` or with `source_type:`,
-an association scope that takes the owner as an argument, a composite key, an
-association scope that joins or eager loads, a `:through` whose filter joins
-the through table a second time, and a filter that uses a `filter_on` declared
-with `joins:`.
+scope, its STI type and any `as:` type applied as they are in a join.
 
 Because there is no join for the association in the outer query, SQL that refers
 to the association's table (`.where('photos.id > 0')`, `.order('photos.id')`,
-`.select('photos.format')`) will not find it. Add it yourself with
-`.joins(:photos)` if you need it.
+`.select('photos.format')`) will not find it. Join it yourself for that, as
+below.
+
+#### Filtering a join you added
+
+If the query joins the collection itself with `joins` or `left_outer_joins`,
+the filter's conditions go on that join instead of a semi-join, so they narrow
+the joined rows you select, order or group by, not only the parents. This works
+whether `joins` comes before or after `filter`:
+
+```ruby
+Account.joins(:photos).filter(photos: {format: 'jpg'}).to_sql
+# => "SELECT accounts.* FROM accounts
+# =>  INNER JOIN photos ON photos.account_id = accounts.id
+# =>  WHERE photos.format = 'jpg'"
+```
+
+The join is used only at the same path as in the filter: `joins(photos:
+:comments)` is used by `filter(photos: {comments: {...}})`, not by
+`filter(comments: {...})`. A collection further down that the query doesn't
+join is still semi-joined, from the joined table:
+
+```ruby
+Account.joins(:photos).filter(photos: {comments: {body: 'nice'}}).to_sql
+# => "SELECT accounts.* FROM accounts
+# =>  INNER JOIN photos ON photos.account_id = accounts.id
+# =>  WHERE photos.id IN (SELECT comments.photo_id FROM comments WHERE comments.body = 'nice')"
+```
+
+Every filter on that association is then a condition on the same joined row,
+as a `where` on the joined table would be. With the join, `true`/`false`/`nil`
+test whether the joined row exists
+(`photos.id IS NOT NULL` / `photos.id IS NULL`). Joining the
+`has_and_belongs_to_many` association (`joins(:tags)`) also counts as joining
+its join table for a filter on the join table.
+
+Only association names are recognised: a SQL string join
+(`joins("INNER JOIN photos ...")`) or an Arel join node is not, and the filter
+still semi-joins. A join that a `filter_on` declares with `joins:` is an
+association join like any other, so a collection filter at the same path uses
+it too. `eager_load` and `includes` are not used either, so the records they
+load keep all of their associated rows; the filter only narrows the parents:
+
+```ruby
+Account.eager_load(:photos).filter(photos: {format: 'jpg'}).to_sql
+# => "SELECT accounts.id AS t0_r0, ..., photos.id AS t1_r0, ... FROM accounts
+# =>  LEFT OUTER JOIN photos ON photos.account_id = accounts.id
+# =>  WHERE accounts.id IN (SELECT photos.account_id FROM photos WHERE photos.format = 'jpg')"
+```
+
+#### Filters the subquery doesn't support yet
+
+These raise `ActiveRecord::UnkownFilterError` unless the query joins the
+association itself (see above), in which case the filter uses that join:
+
+- a `has_many :through` of another `:through`, or one with `source_type:`
+- a `:through` whose target and through association use the same table, or
+  whose filter joins the through table a second time
+- an association scope, or the associated model's default scope, that joins,
+  eager loads or sets `from`
+- a filter inside the collection that uses a `filter_on` declared with `joins:`
+- a composite key on the association
+
+```ruby
+Account.filter(comment_photos: {format: 'jpg'})  # has_many :comment_photos, through: :comments, source: :photo
+# ActiveRecord::UnkownFilterError: Unsupported filter on Account#comment_photos: it is a
+# has_many :through another :through. Collection filters are matched with a subquery,
+# which does not support this yet. To filter on a join instead, join the association in
+# the query (joins or left_outer_joins, at the same path as in the filter).
+
+Account.joins(:comment_photos).filter(comment_photos: {format: 'jpg'}).to_sql
+# => "SELECT accounts.* FROM accounts
+# =>  INNER JOIN photos photos_accounts_join ON photos_accounts_join.account_id = accounts.id
+# =>  INNER JOIN comments ON comments.photo_id = photos_accounts_join.id
+# =>  INNER JOIN photos ON photos.id = comments.photo_id
+# =>  WHERE photos.format = 'jpg'"
+```
+
+Support for these in the subquery is planned (TODO). An association scope that
+takes the owner as an argument raises Rails' `ArgumentError`, as joining it
+does.
+
+An owner with a composite primary key keeps the plain join for conditions
+(`LEFT OUTER JOIN books ON ... WHERE books.title = 'x'`), so it can still
+return a parent once per matching row. Presence (`true`/`false`/`nil`) on its
+collections raises `ActiveRecord::UnkownFilterError` unless there is a counter
+cache. Both are tracked in
+[#39](https://github.com/malomalo/activerecord-filter/issues/39).
+
+Models on a [Sunstone](https://github.com/malomalo/sunstone) connection
+(`Model.sunstone?` is true) keep the join for every collection filter, as
+before, because Sunstone turns the joined predicates into a nested filter for
+its remote API. Nothing above raises for them.
 
 Each association filter on a collection is its own "has a matching row"
 condition. Only the conditions inside one association's value are tested against
@@ -399,7 +482,9 @@ the column. Without one, and for `has_and_belongs_to_many` and
 `false`/`nil`.
 
 A condition that is true of `NULL` (`photos: {format: nil}`) matches a photo that
-exists with that value, not an account that has no photos.
+exists with that value, not an account that has no photos. That includes the
+associated id: every photo has one, so `photo_ids: nil` and `photos: {id: nil}`
+match nothing. Use `photos: false` (or `nil`) for "has no photos".
 
 A `has_and_belongs_to_many` join table can be filtered directly, by its name,
 when the filter starts with the association's foreign key. It is semi-joined
@@ -412,18 +497,21 @@ Region.filter(regions_regions: {parent_id: 42}).to_sql
 # =>   WHERE regions_regions.parent_id = 42)"
 ```
 
-Known limitations, where a parent can still be returned once per matching row:
-
-- A `filter_on` that declares `joins: :photos` still joins it.
-- An owner with a composite primary key falls back to the join.
+A `filter_on` that declares `joins: :photos` still joins it at the top level,
+so it can still return a parent once per matching row.
 
 Sorting by a collection association is done by
 [activerecord-sort](https://github.com/malomalo/activerecord-sort). A `DISTINCT`
 is no longer needed after a collection filter, and activerecord-sort#24 (open)
-makes `.distinct` work after a relation sort. Note that the sort's join sits
-outside the filter's subquery, so an aggregate sort sees all of the parent's
-associated rows, not only the ones the filter matched. Combining a collection
-filter with a relation sort has not been run against the real activerecord-sort.
+makes `.distinct` work after a relation sort. The sort's join sits outside the
+filter's subquery, so an aggregate sort ranks each parent by all of its
+associated rows, not only the ones the filter matched. That needs an
+activerecord-sort that includes malomalo/activerecord-sort#25 (open), which
+keeps its join out of `left_outer_joins_values`. With an older
+activerecord-sort, the filter sees the sort's `left_outer_joins` as a join you
+added and filters on it, so the sort only sees the matching rows. Combining a
+collection filter with a relation sort has not been run against the real
+activerecord-sort.
 
 For a polymorphic association, scope it to a type with `as:`:
 

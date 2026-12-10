@@ -103,19 +103,21 @@ class HasManyThroughFilterTest < ActiveSupport::TestCase
     assert_equal [inactive.id], Account.filter(active_regions: false).map(&:id)
   end
 
-  # A :through of a :through has a longer chain than the child side handles.
-  test "::filter nested has_many_through falls back to the owner-side subquery" do
-    assert_sql(<<-SQL, Account.filter(region_localities: {id: 10}))
+  # A :through of a :through has a longer chain than the subquery handles. It
+  # raises unless the query joins the association, whose join it then uses.
+  test "::filter nested has_many_through raises unless joined" do
+    error = assert_raises(ActiveRecord::UnkownFilterError) { Account.filter(region_localities: {id: 10}).to_sql }
+    assert_match(/HasManyThroughFilterTest::Account#region_localities: it is a has_many :through another :through/, error.message)
+    assert_raises(ActiveRecord::UnkownFilterError) { Account.filter(region_localities: true).to_sql }
+
+    assert_sql(<<-SQL, Account.joins(:region_localities).filter(region_localities: {id: 10}))
       SELECT accounts.* FROM accounts
-      WHERE accounts.id IN (
-        SELECT accounts.id FROM accounts
-        LEFT OUTER JOIN localities localities_accounts_join ON
-          localities_accounts_join.record_type = 'HasManyThroughFilterTest::Account'
-          AND localities_accounts_join.record_id = accounts.id
-        LEFT OUTER JOIN regions ON regions.id = localities_accounts_join.region_id
-        LEFT OUTER JOIN localities ON localities.region_id = regions.id
-        WHERE localities.id = 10 AND localities.id IS NOT NULL
-      )
+      INNER JOIN localities localities_accounts_join ON
+        localities_accounts_join.record_type = 'HasManyThroughFilterTest::Account'
+        AND localities_accounts_join.record_id = accounts.id
+      INNER JOIN regions ON regions.id = localities_accounts_join.region_id
+      INNER JOIN localities ON localities.region_id = regions.id
+      WHERE localities.id = 10
     SQL
   end
 

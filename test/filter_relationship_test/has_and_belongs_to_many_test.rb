@@ -43,8 +43,7 @@ class HABTMTest < ActiveSupport::TestCase
     has_and_belongs_to_many :children, join_table: 'regions_regions', class_name: 'Region', foreign_key: 'parent_id', association_foreign_key: 'child_id'
     has_one :parent_link, class_name: 'HABTMTest::RegionLink', foreign_key: 'child_id'
 
-    # Declares (empty) joins:, which keeps a collection filter using it on the
-    # owner-side subquery.
+    # Declares (empty) joins:, which a collection subquery can't use.
     filter_on :named, ->(_) { nil } do |klass, table, key, value, relation_trail, alias_tracker|
       table.arel_table[:name].eq(value)
     end
@@ -344,8 +343,9 @@ class HABTMTest < ActiveSupport::TestCase
     SQL
   end
 
-  # In the owner-side subquery the parents are joined under an alias, and the
-  # join table filter is correlated with that alias.
+  # The query joins the parents under an alias, and the join table filter is
+  # correlated with that alias. (Without the join, `named` declares joins:,
+  # which the subquery doesn't support.)
   test '::filter JOIN TABLE nested under an aliased table' do
     root = Region.create!(name: 'root')
     a = Region.create!(name: 'a', parents: [root])
@@ -353,23 +353,23 @@ class HABTMTest < ActiveSupport::TestCase
     c = Region.create!(name: 'c', parents: [a, b])
     Region.create!(name: 'd', parents: [a])
 
-    query = Region.filter(parents: {named: 'b', regions_regions: {parent_id: root.id}})
+    assert_raises(ActiveRecord::UnkownFilterError) do
+      Region.filter(parents: {named: 'b', regions_regions: {parent_id: root.id}}).to_a
+    end
+
+    query = Region.joins(:parents).filter(parents: {named: 'b', regions_regions: {parent_id: root.id}})
     assert_equal [c.id], query.map(&:id)
     assert_equal 1, query.count
 
-    assert_sql(<<-SQL, Region.filter(parents: {named: 'b', regions_regions: {parent_id: 42}}))
+    assert_sql(<<-SQL, Region.joins(:parents).filter(parents: {named: 'b', regions_regions: {parent_id: 42}}))
       SELECT regions.* FROM regions
-      WHERE regions.id IN (
-        SELECT regions.id FROM regions
-        LEFT OUTER JOIN regions_regions ON regions_regions.child_id = regions.id
-        LEFT OUTER JOIN regions parents_regions ON parents_regions.id = regions_regions.parent_id
-        WHERE parents_regions.name = 'b'
-          AND parents_regions.id IN (
-            SELECT regions_regions.child_id FROM regions_regions
-            WHERE regions_regions.parent_id = 42
-          )
-          AND parents_regions.id IS NOT NULL
-      )
+      INNER JOIN regions_regions ON regions_regions.child_id = regions.id
+      INNER JOIN regions parents_regions ON parents_regions.id = regions_regions.parent_id
+      WHERE parents_regions.name = 'b'
+        AND parents_regions.id IN (
+          SELECT regions_regions.child_id FROM regions_regions
+          WHERE regions_regions.parent_id = 42
+        )
     SQL
   end
 
@@ -389,13 +389,12 @@ class HABTMTest < ActiveSupport::TestCase
   end
 
   # The target's filter joins regions_regions again, under an alias the
-  # filter's predicates would not know, so this keeps the owner-side subquery.
-  # (Only the choice is asserted: the owner side's predicate-side alias
-  # tracking does not know about the HABTM's join table either.)
-  test '::filter :habtm => a filter that joins the join table again falls back' do
-    sql = Region.filter(parents: {parent_link: {parent_id: 42}}).to_sql
-    assert_match(/IN \(SELECT "regions"."id" FROM "regions" LEFT OUTER JOIN/, sql)
-    refute_match(/SELECT "regions_regions"."child_id"/, sql)
+  # filter's predicates would not know, so the subquery can't be used.
+  test '::filter :habtm => a filter that joins the join table again raises' do
+    error = assert_raises(ActiveRecord::UnkownFilterError) do
+      Region.filter(parents: {parent_link: {parent_id: 42}}).to_sql
+    end
+    assert_match(/HABTMTest::Region#parents: the filter joins the through table regions_regions again/, error.message)
   end
 
   test '::filter :habtm_with_with_self => FILTER ON JOIN TABLE RELATION' do
