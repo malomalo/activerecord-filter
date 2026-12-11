@@ -353,7 +353,7 @@ class HABTMTest < ActiveSupport::TestCase
     c = Region.create!(name: 'c', parents: [a, b])
     Region.create!(name: 'd', parents: [a])
 
-    assert_raises(ActiveRecord::UnkownFilterError) do
+    assert_raises(ActiveRecord::InvalidFilter) do
       Region.filter(parents: {named: 'b', regions_regions: {parent_id: root.id}}).to_a
     end
 
@@ -391,7 +391,7 @@ class HABTMTest < ActiveSupport::TestCase
   # The target's filter joins regions_regions again, under an alias the
   # filter's predicates would not know, so the subquery can't be used.
   test '::filter :habtm => a filter that joins the join table again raises' do
-    error = assert_raises(ActiveRecord::UnkownFilterError) do
+    error = assert_raises(ActiveRecord::InvalidFilter) do
       Region.filter(parents: {parent_link: {parent_id: 42}}).to_sql
     end
     assert_match(/HABTMTest::Region#parents: the filter joins the through table regions_regions again/, error.message)

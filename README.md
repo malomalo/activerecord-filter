@@ -415,7 +415,7 @@ Account.eager_load(:photos).filter(photos: {format: 'jpg'}).to_sql
 
 #### Filters the subquery doesn't support yet
 
-These raise `ActiveRecord::UnkownFilterError` unless the query joins the
+These raise `ActiveRecord::InvalidFilter` unless the query joins the
 association itself (see above), in which case the filter uses that join:
 
 - a `has_many :through` of another `:through`, or one with `source_type:`
@@ -428,7 +428,7 @@ association itself (see above), in which case the filter uses that join:
 
 ```ruby
 Account.filter(comment_photos: {format: 'jpg'})  # has_many :comment_photos, through: :comments, source: :photo
-# ActiveRecord::UnkownFilterError: Unsupported filter on Account#comment_photos: it is a
+# ActiveRecord::InvalidFilter: Unsupported filter on Account#comment_photos: it is a
 # has_many :through another :through. Collection filters are matched with a subquery,
 # which does not support this yet. To filter on a join instead, join the association in
 # the query (joins or left_outer_joins, at the same path as in the filter).
@@ -448,7 +448,7 @@ does.
 An owner with a composite primary key keeps the plain join for conditions
 (`LEFT OUTER JOIN books ON ... WHERE books.title = 'x'`), so it can still
 return a parent once per matching row. Presence (`true`/`false`/`nil`) on its
-collections raises `ActiveRecord::UnkownFilterError` unless there is a counter
+collections raises `ActiveRecord::InvalidFilter` unless there is a counter
 cache. Both are tracked in
 [#39](https://github.com/malomalo/activerecord-filter/issues/39).
 
@@ -502,16 +502,14 @@ so it can still return a parent once per matching row.
 
 Sorting by a collection association is done by
 [activerecord-sort](https://github.com/malomalo/activerecord-sort). A `DISTINCT`
-is no longer needed after a collection filter, and activerecord-sort#24 (open)
+is no longer needed after a collection filter, and activerecord-sort 9.0.0
 makes `.distinct` work after a relation sort. The sort's join sits outside the
 filter's subquery, so an aggregate sort ranks each parent by all of its
-associated rows, not only the ones the filter matched. That needs an
-activerecord-sort that includes malomalo/activerecord-sort#25 (open), which
-keeps its join out of `left_outer_joins_values`. With an older
-activerecord-sort, the filter sees the sort's `left_outer_joins` as a join you
-added and filters on it, so the sort only sees the matching rows. Combining a
-collection filter with a relation sort has not been run against the real
-activerecord-sort.
+associated rows, not only the ones the filter matched. That needs
+activerecord-sort 9.0.0 or later, which keeps its join out of
+`left_outer_joins_values`. With an older activerecord-sort, the filter sees the
+sort's `left_outer_joins` as a join you added and filters on it, so the sort
+only sees the matching rows.
 
 For a polymorphic association, scope it to a type with `as:`:
 

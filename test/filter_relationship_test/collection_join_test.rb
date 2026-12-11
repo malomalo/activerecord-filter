@@ -334,12 +334,12 @@ class CollectionJoinTest < ActiveSupport::TestCase
       'a target on the through table' => [Photo, :comment_replies, {body: 'x'}, /same table \(comments\)/],
       'a filter_on with joins:' => [Account, :photos, {uploaded_by_name: 'x'}, /filter_on declared with joins:/]
     }.each do |name, (model, association, value, message)|
-      error = assert_raises(ActiveRecord::UnkownFilterError, name) { model.filter(association => value).to_sql }
+      error = assert_raises(ActiveRecord::InvalidFilter, name) { model.filter(association => value).to_sql }
       assert_match(/#{model.name}##{association}/, error.message, name)
       assert_match(message, error.message, name)
 
       unless association == :photos
-        assert_raises(ActiveRecord::UnkownFilterError, name) { model.filter(association => true).to_sql }
+        assert_raises(ActiveRecord::InvalidFilter, name) { model.filter(association => true).to_sql }
       end
 
       # Joined by the query, the filter goes on that join.
@@ -421,7 +421,7 @@ class CollectionJoinTest < ActiveSupport::TestCase
     SQL
 
     [true, false, nil, 'true', 'false'].each do |value|
-      error = assert_raises(ActiveRecord::UnkownFilterError, value.inspect) { Shelf.filter(books: value).to_sql }
+      error = assert_raises(ActiveRecord::InvalidFilter, value.inspect) { Shelf.filter(books: value).to_sql }
       assert_match(/composite primary key/, error.message)
       assert_match(%r{activerecord-filter/issues/39}, error.message)
     end

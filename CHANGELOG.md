@@ -2,15 +2,6 @@
 
 ## [Unreleased]
 
-### Changed
-- **Breaking:** `ActiveRecord::UnkownFilterError` is renamed
-  `ActiveRecord::InvalidFilter` and now subclasses
-  `ActiveRecord::StatementInvalid` instead of `NoMethodError`, matching
-  activerecord-sort's `ActiveRecord::InvalidSort`. A
-  `rescue ActiveRecord::StatementInvalid` handler now catches a bad filter;
-  one rescuing `NoMethodError` no longer does. The old name is removed;
-  rescue `ActiveRecord::InvalidFilter` instead.
-
 ### Added
 - Filtering on PostgreSQL range columns (`int4range`, `int8range`, `numrange`,
   `tsrange`, `tstzrange`, `daterange`) with the `contains` (`@>`), `overlaps`
@@ -78,7 +69,7 @@ semi-join:
   eager load under an alias such as `photos_accounts`, which multiplied the rows
   but didn't narrow the loaded records either).
 - **Unsupported collection filters raise.** Where the subquery can't be built,
-  the filter raises `ActiveRecord::UnkownFilterError` naming the association
+  the filter raises `ActiveRecord::InvalidFilter` naming the association
   and the reason, instead of joining: a `has_many :through` of another
   `:through` or with `source_type:`, a `:through` whose target and through
   association use the same table or whose filter joins the through table a
@@ -90,7 +81,7 @@ semi-join:
   argument still raises Rails' `ArgumentError`.
 - **Composite-key owners:** a condition on a collection of a model with a
   composite primary key still joins. Presence (`true`/`false`/`nil`) without a
-  counter cache now raises `ActiveRecord::UnkownFilterError`. Before this
+  counter cache now raises `ActiveRecord::InvalidFilter`. Before this
   release `true`/`false` on a `has_many` raised `RuntimeError: Not Supported`
   and the other cases generated invalid SQL (`missing FROM-clause entry`).
   Tracked in
@@ -117,9 +108,9 @@ semi-join:
   relation sort from
   [activerecord-sort](https://github.com/malomalo/activerecord-sort) ranks each
   parent by all of its associated rows, not just the ones the filter matched,
-  because the sort's join is outside the filter's subquery. This needs an
-  activerecord-sort that includes malomalo/activerecord-sort#25, which keeps
-  the sort's join out of `left_outer_joins_values`. With an older
+  because the sort's join is outside the filter's subquery. This needs
+  activerecord-sort 9.0.0 or later, which keeps the sort's join out of
+  `left_outer_joins_values`. With an older
   activerecord-sort, the filter sees the sort's `left_outer_joins` as your own
   join and filters on it, so the sort only sees the matching rows, as before
   this release.
@@ -128,6 +119,14 @@ Models on a [Sunstone](https://github.com/malomalo/sunstone) connection
 (`Model.sunstone?`) are not affected: their collection filters build the same
 joins and predicates as before, which Sunstone turns into a nested filter for
 its remote API, and none of the cases above raise for them.
+
+- `ActiveRecord::UnkownFilterError` is renamed
+  `ActiveRecord::InvalidFilter` and now subclasses
+  `ActiveRecord::StatementInvalid` instead of `NoMethodError`, matching
+  activerecord-sort's `ActiveRecord::InvalidSort`. A
+  `rescue ActiveRecord::StatementInvalid` handler now catches a bad filter;
+  one rescuing `NoMethodError` no longer does. The old name is removed;
+  rescue `ActiveRecord::InvalidFilter` instead.
 
 ### Changed
 - JSON path predicates now render as `#> array['key']` instead of
@@ -171,10 +170,8 @@ its remote API, and none of the cases above raise for them.
 Not fixed by this change:
 - A `filter_on` declared with `joins: :photos` (or any association) at the top
   level still joins it, so it can still multiply rows.
-- Combining a collection filter with a relation sort has not been run against the
-  real activerecord-sort. activerecord-sort#24 (open) is the sort-side
-  companion, making `.distinct` work after a relation sort; the combination was
-  only checked from the generated SQL.
+- This gem's test suite doesn't load activerecord-sort, so the combination of a
+  collection filter and a relation sort isn't covered by its tests.
 
 ### CI
 - Raise `max_connections` to 500 on the Postgres and MySQL jobs. The ActiveRecord

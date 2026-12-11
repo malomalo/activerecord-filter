@@ -507,7 +507,7 @@ module ActiveRecord::Filter::PredicateBuilderExtension
         if presence
           associated_pk = relation.klass.primary_key
           unless associated_pk.is_a?(String)
-            raise ActiveRecord::UnkownFilterError.new("Unsupported filter on #{owner}##{relation.name}: presence on an association with a composite primary key.")
+            raise ActiveRecord::InvalidFilter.new("Unsupported filter on #{owner}##{relation.name}: presence on an association with a composite primary key.")
           end
           value = { associated_pk => (value == true || value == 'true') ? true : nil }
         end
@@ -515,7 +515,7 @@ module ActiveRecord::Filter::PredicateBuilderExtension
         # A composite-key owner keeps the plain join filter_joins added for it.
         # TODO: https://github.com/malomalo/activerecord-filter/issues/39
         if presence
-          raise ActiveRecord::UnkownFilterError.new(
+          raise ActiveRecord::InvalidFilter.new(
             "Unsupported filter on #{owner}##{relation.name}: presence (nil/true/false) on a collection " \
             "of a model with a composite primary key is not supported yet " \
             "(https://github.com/malomalo/activerecord-filter/issues/39)."
@@ -584,7 +584,7 @@ module ActiveRecord::Filter::PredicateBuilderExtension
   # The owner is the class being filtered, not the class that declared the
   # association, which can be an abstract parent.
   #
-  # Anything else raises ActiveRecord::UnkownFilterError (see
+  # Anything else raises ActiveRecord::InvalidFilter (see
   # unsupported_collection_filter!): nested :through chains and `source_type:`,
   # composite keys, a scope that joins or eager loads, a filter that uses a
   # `filter_on` with `joins:`, and a :through whose target and through tables
@@ -616,7 +616,7 @@ module ActiveRecord::Filter::PredicateBuilderExtension
 
     target = reflection.klass
     if (value.is_a?(Hash) || value.is_a?(Array)) && value.empty?
-      raise ActiveRecord::UnkownFilterError.new("Empty filter for #{owner}##{relation.name}.")
+      raise ActiveRecord::InvalidFilter.new("Empty filter for #{owner}##{relation.name}.")
     end
     if !value.nil? && self.class.filter_uses_custom_joins?(target, value)
       unsupported_collection_filter!(relation, 'the filter uses a filter_on declared with joins:')
@@ -683,7 +683,7 @@ module ActiveRecord::Filter::PredicateBuilderExtension
   # than fall back to a join, which would return the parent once per match.
   def unsupported_collection_filter!(relation, reason)
     owner = table.send(:klass)
-    raise ActiveRecord::UnkownFilterError.new(
+    raise ActiveRecord::InvalidFilter.new(
       "Unsupported filter on #{owner}##{relation.name}: #{reason}. Collection filters " \
       "are matched with a subquery, which does not support this yet. To filter on a " \
       "join instead, join the association in the query (joins or left_outer_joins, " \

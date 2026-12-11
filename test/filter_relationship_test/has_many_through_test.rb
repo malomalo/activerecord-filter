@@ -106,9 +106,9 @@ class HasManyThroughFilterTest < ActiveSupport::TestCase
   # A :through of a :through has a longer chain than the subquery handles. It
   # raises unless the query joins the association, whose join it then uses.
   test "::filter nested has_many_through raises unless joined" do
-    error = assert_raises(ActiveRecord::UnkownFilterError) { Account.filter(region_localities: {id: 10}).to_sql }
+    error = assert_raises(ActiveRecord::InvalidFilter) { Account.filter(region_localities: {id: 10}).to_sql }
     assert_match(/HasManyThroughFilterTest::Account#region_localities: it is a has_many :through another :through/, error.message)
-    assert_raises(ActiveRecord::UnkownFilterError) { Account.filter(region_localities: true).to_sql }
+    assert_raises(ActiveRecord::InvalidFilter) { Account.filter(region_localities: true).to_sql }
 
     assert_sql(<<-SQL, Account.joins(:region_localities).filter(region_localities: {id: 10}))
       SELECT accounts.* FROM accounts

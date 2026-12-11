@@ -426,7 +426,7 @@ class HasManyFilterTest < ActiveSupport::TestCase
   # was written to be added to the owner's query. It raises unless the query
   # joins the association, whose join it then uses.
   test "::filter has_many filter_on" do
-    error = assert_raises(ActiveRecord::UnkownFilterError) do
+    error = assert_raises(ActiveRecord::InvalidFilter) do
       Account.filter(photos: {no_properties_where_state_is_null: true}).to_sql
     end
     assert_match(/HasManyFilterTest::Account#photos: the filter uses a filter_on declared with joins:/, error.message)
