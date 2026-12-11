@@ -144,7 +144,7 @@ module ActiveRecord::Filter::PredicateBuilderExtension
       elsif relation = klass.reflect_on_all_associations(:has_and_belongs_to_many).find {|r| r.join_table == key.to_s && value.keys.first.to_s == r.association_foreign_key.to_s }
         expand_filter_for_join_table(relation, value, relation_trail, alias_tracker)
       else
-        raise ActiveRecord::UnkownFilterError.new("Unkown filter \"#{key}\" for #{klass}.")
+        raise ActiveRecord::InvalidFilter.new("Unkown filter \"#{key}\" for #{klass}.")
       end
     end
 
@@ -191,7 +191,7 @@ module ActiveRecord::Filter::PredicateBuilderExtension
       converted_value = column.array ? Array(value) : value
       attribute.eq(converted_value)
     else
-      raise ActiveRecord::UnkownFilterError.new("Unkown type for #{column}. (type #{value.class})")
+      raise ActiveRecord::InvalidFilter.new("Unkown type for #{column}. (type #{value.class})")
     end
 
   end

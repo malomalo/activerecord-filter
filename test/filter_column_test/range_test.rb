@@ -159,12 +159,12 @@ class RangeColumnFilterTest < ActiveSupport::TestCase
 
   # Naming one end twice is a contradiction, not a precedence question.
   test "conflicting bounds on the same end raise" do
-    error = assert_raises(ActiveRecord::UnkownFilterError) do
+    error = assert_raises(ActiveRecord::InvalidFilter) do
       Player.filter(jersey_numbers: {contains: {begin: 1, begin_after: 2, end: 3}}).to_sql
     end
     assert_match(/Conflicting range bounds/, error.message)
 
-    assert_raises(ActiveRecord::UnkownFilterError) do
+    assert_raises(ActiveRecord::InvalidFilter) do
       Player.filter(jersey_numbers: {contains: {begin: 1, end: 3, end_before: 4}}).to_sql
     end
   end
@@ -209,16 +209,16 @@ class RangeColumnFilterTest < ActiveSupport::TestCase
   # A Hash operand to a range predicate is always a range, so an unrecognised
   # bound key is a typo rather than something to fall through on.
   test "an unknown bound key raises" do
-    error = assert_raises(ActiveRecord::UnkownFilterError) do
+    error = assert_raises(ActiveRecord::InvalidFilter) do
       Player.filter(career_period: {contains: {bgein: '2005-01-01', end: '2009-01-01'}}).to_sql
     end
     assert_match(/Unknown range bound "bgein"/, error.message)
 
-    assert_raises(ActiveRecord::UnkownFilterError) do
+    assert_raises(ActiveRecord::InvalidFilter) do
       Player.filter(career_period: {eq: {bgein: '2005-01-01'}}).to_sql
     end
 
-    assert_raises(ActiveRecord::UnkownFilterError) do
+    assert_raises(ActiveRecord::InvalidFilter) do
       Player.filter(career_period: {contains: {}}).to_sql
     end
   end
@@ -340,7 +340,7 @@ class RangeColumnFilterTest < ActiveSupport::TestCase
   end
 
   test "a plural and its singular on the same end conflict" do
-    error = assert_raises(ActiveRecord::UnkownFilterError) do
+    error = assert_raises(ActiveRecord::InvalidFilter) do
       Player.filter(jersey_numbers: {contains: {begin: 1, begins: 2, end: 3}}).to_sql
     end
     assert_match(/Conflicting range bounds/, error.message)
@@ -374,7 +374,7 @@ class RangeColumnFilterTest < ActiveSupport::TestCase
   # Serializing also catches input the element type cannot read, which would
   # otherwise reach the database as NULL and quietly match nothing.
   test "a point the element type cannot read raises" do
-    error = assert_raises(ActiveRecord::UnkownFilterError) do
+    error = assert_raises(ActiveRecord::InvalidFilter) do
       Player.filter(career_period: {contains: 'not a date'}).to_sql
     end
     assert_match(/Could not read "not a date" as career_period's element type/, error.message)

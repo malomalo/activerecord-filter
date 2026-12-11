@@ -12,7 +12,7 @@ class JsonFilterTest < ActiveSupport::TestCase
   end
 
   test "::filter json_column: STRING throws an error" do
-    assert_raises(ActiveRecord::UnkownFilterError) do
+    assert_raises(ActiveRecord::InvalidFilter) do
       Property.filter(metadata: 'string').load
     end
   end

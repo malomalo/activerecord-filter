@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** `ActiveRecord::UnkownFilterError` is renamed
+  `ActiveRecord::InvalidFilter` and now subclasses
+  `ActiveRecord::StatementInvalid` instead of `NoMethodError`, matching
+  activerecord-sort's `ActiveRecord::InvalidSort`. A
+  `rescue ActiveRecord::StatementInvalid` handler now catches a bad filter;
+  one rescuing `NoMethodError` no longer does. The old name is removed;
+  rescue `ActiveRecord::InvalidFilter` instead.
+
 ### Added
 - Filtering on PostgreSQL range columns (`int4range`, `int8range`, `numrange`,
   `tsrange`, `tstzrange`, `daterange`) with the `contains` (`@>`), `overlaps`
