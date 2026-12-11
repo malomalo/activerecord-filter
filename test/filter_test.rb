@@ -61,12 +61,6 @@ class FilterTest < ActiveSupport::TestCase
     assert_kind_of ActiveRecord::InvalidFilter, error
   end
 
-  test 'UnkownFilterError is a deprecated name for InvalidFilter' do
-    assert_deprecated(/UnkownFilterError is deprecated/, ActiveRecord.deprecator) do
-      assert_same ActiveRecord::InvalidFilter, ActiveRecord::UnkownFilterError
-    end
-  end
-
   test "::filter with lambda" do
     query = Property.filter(state: 'NY')
     assert_equal(<<-SQL.strip.gsub(/\s+/, ' '), query.to_sql.strip.gsub('"', ''))

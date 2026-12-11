@@ -8,8 +8,8 @@
   `ActiveRecord::StatementInvalid` instead of `NoMethodError`, matching
   activerecord-sort's `ActiveRecord::InvalidSort`. A
   `rescue ActiveRecord::StatementInvalid` handler now catches a bad filter;
-  one rescuing `NoMethodError` no longer does. `ActiveRecord::UnkownFilterError`
-  still refers to the new class, is deprecated, and will be removed in 11.0.
+  one rescuing `NoMethodError` no longer does. The old name is removed;
+  rescue `ActiveRecord::InvalidFilter` instead.
 
 ### Added
 - Filtering on PostgreSQL range columns (`int4range`, `int8range`, `numrange`,

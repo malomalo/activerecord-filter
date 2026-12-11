@@ -9,8 +9,4 @@ module ActiveRecord
   # parameter apart from a genuine database error.
   class InvalidFilter < StatementInvalid
   end
-
-  # Deprecated: use ActiveRecord::InvalidFilter. Removed in 11.0.
-  deprecate_constant :UnkownFilterError, 'ActiveRecord::InvalidFilter',
-    deprecator: ActiveRecord.deprecator
 end
