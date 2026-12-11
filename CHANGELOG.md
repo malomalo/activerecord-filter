@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [10.0.0] - 2026-12-11
 
 ### Added
 - Filtering on PostgreSQL range columns (`int4range`, `int8range`, `numrange`,
@@ -216,6 +216,7 @@ RubyGems for details:
 - [6.1.0] - 2021-01-14
 - [6.0.0.7] - 2020-06-26
 
+[10.0.0]: https://rubygems.org/gems/activerecord-filter/versions/10.0.0
 [9.0.0]: https://rubygems.org/gems/activerecord-filter/versions/9.0.0
 [8.1.0]: https://rubygems.org/gems/activerecord-filter/versions/8.1.0
 [8.0.0]: https://rubygems.org/gems/activerecord-filter/versions/8.0.0
