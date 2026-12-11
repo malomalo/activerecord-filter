@@ -5,6 +5,11 @@ private
   def build_join_buckets
     buckets = Hash.new { |h, k| h[k] = [] }
 
+    # What filters need under collections the query joins itself (see
+    # RelationExtension#filter_joined_collection_joins).
+    filter_left_joins, filter_join_nodes = filter_joined_collection_joins
+    left_outer_joins_values = self.left_outer_joins_values + filter_left_joins
+
     unless left_outer_joins_values.empty?
       stashed_left_joins = []
       left_joins = select_named_joins(left_outer_joins_values, stashed_left_joins) do |left_join|
@@ -30,6 +35,7 @@ private
     if joins.last.is_a?(ActiveRecord::Associations::JoinDependency)
       stashed_eager_load = joins.pop if joins.last.base_klass == model
     end
+    joins.concat(filter_join_nodes)
 
     joins.each_with_index do |join, i|
       joins[i] = Arel::Nodes::StringJoin.new(Arel.sql(join.strip)) if join.is_a?(String)

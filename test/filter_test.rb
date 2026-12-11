@@ -124,7 +124,7 @@ class FilterTest < ActiveSupport::TestCase
 
     queries.each do |query|
       assert_equal <<~SQL.strip, query
-        SELECT properties.* FROM properties LEFT OUTER JOIN photos ON photos.property_id = properties.id WHERE photos.id IN (1, 2)
+        SELECT properties.* FROM properties WHERE properties.id IN (SELECT photos.property_id FROM photos WHERE photos.id IN (1, 2))
       SQL
     end
   end
