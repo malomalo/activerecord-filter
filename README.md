@@ -211,7 +211,7 @@ Player.filter(career_period: {overlaps: {end_before: '2026-01-01'}})  # unbounde
 ```
 
 Naming the same end twice — `{begin: 1, begin_after: 2}` — raises
-`ActiveRecord::UnkownFilterError`.
+`ActiveRecord::InvalidFilter`.
 
 Range equality is written with `eq`, not as a bare value — a Hash filter value
 is always read as predicates:
@@ -325,7 +325,7 @@ element type are left alone.
 Only date/time columns and ranges over them are inspected, and only a Hash with
 an `at` key is read as a relative value, so this cannot change the meaning of
 any filter that works today. An anchor that will not parse, an unknown
-operation, or an unknown unit raises `ActiveRecord::UnkownFilterError`.
+operation, or an unknown unit raises `ActiveRecord::InvalidFilter`.
 
 
 It can also filter across associations. Any association (`belongs_to`,

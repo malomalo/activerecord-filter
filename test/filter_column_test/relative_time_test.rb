@@ -301,7 +301,7 @@ class RelativeTimeFilterTest < ActiveSupport::TestCase
     SQL
 
     # Nothing resolves 'now' for it, so it is still read as an integer.
-    assert_raises(ActiveRecord::UnkownFilterError) do
+    assert_raises(ActiveRecord::InvalidFilter) do
       Property.filter(seats: {contains: 'now'}).to_sql
     end
   end
@@ -330,33 +330,33 @@ class RelativeTimeFilterTest < ActiveSupport::TestCase
   end
 
   test "an unknown anchor raises" do
-    assert_raises(ActiveRecord::UnkownFilterError) do
+    assert_raises(ActiveRecord::InvalidFilter) do
       Property.filter(created_at: {gt: {at: 'not-a-date', add: '1 day'}}).to_sql
     end
 
-    assert_raises(ActiveRecord::UnkownFilterError) do
+    assert_raises(ActiveRecord::InvalidFilter) do
       Property.filter(created_at: {gt: {at: 'not-a-date'}}).to_sql
     end
   end
 
   test "an unknown operation raises" do
-    assert_raises(ActiveRecord::UnkownFilterError) do
+    assert_raises(ActiveRecord::InvalidFilter) do
       Property.filter(created_at: {gt: {at: 'now', round_to: 'day'}}).to_sql
     end
   end
 
   test "an unknown unit raises" do
-    assert_raises(ActiveRecord::UnkownFilterError) do
+    assert_raises(ActiveRecord::InvalidFilter) do
       Property.filter(created_at: {gt: {at: 'now', add: '1 fortnight'}}).to_sql
     end
 
-    assert_raises(ActiveRecord::UnkownFilterError) do
+    assert_raises(ActiveRecord::InvalidFilter) do
       Property.filter(created_at: {gt: {at: 'now', start_of: 'fortnight'}}).to_sql
     end
   end
 
   test "a malformed duration raises" do
-    assert_raises(ActiveRecord::UnkownFilterError) do
+    assert_raises(ActiveRecord::InvalidFilter) do
       Property.filter(created_at: {gt: {at: 'now', add: 'a week'}}).to_sql
     end
   end

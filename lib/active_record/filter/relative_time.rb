@@ -213,7 +213,7 @@ module ActiveRecord::Filter
         when String, Symbol
           resolve_anchor_string(value.to_s.strip, now)
         else
-          raise ActiveRecord::UnkownFilterError.new("Unknown date/time anchor: #{value.inspect}")
+          raise ActiveRecord::InvalidFilter.new("Unknown date/time anchor: #{value.inspect}")
         end
       end
 
@@ -228,7 +228,7 @@ module ActiveRecord::Filter
           end
 
           if parsed.nil?
-            raise ActiveRecord::UnkownFilterError.new("Unknown date/time anchor: #{value.inspect}")
+            raise ActiveRecord::InvalidFilter.new("Unknown date/time anchor: #{value.inspect}")
           end
 
           parsed
@@ -249,7 +249,7 @@ module ActiveRecord::Filter
 
         unknown = operations.keys - OPERATIONS
         if unknown.any?
-          raise ActiveRecord::UnkownFilterError.new("Unknown date/time operation: #{unknown.first.inspect}")
+          raise ActiveRecord::InvalidFilter.new("Unknown date/time operation: #{unknown.first.inspect}")
         end
 
         OPERATIONS.inject(time) do |result, operation|
@@ -276,13 +276,13 @@ module ActiveRecord::Filter
         when String, Symbol
           parse_duration_string(value.to_s)
         else
-          raise ActiveRecord::UnkownFilterError.new("Unknown duration: #{value.inspect}")
+          raise ActiveRecord::InvalidFilter.new("Unknown duration: #{value.inspect}")
         end
       end
 
       def parse_duration_string(value)
         unless value.match?(DURATION_FORMAT)
-          raise ActiveRecord::UnkownFilterError.new("Unknown duration: #{value.inspect}")
+          raise ActiveRecord::InvalidFilter.new("Unknown duration: #{value.inspect}")
         end
 
         value.scan(/(-?\d+(?:\.\d+)?)\s*([a-zA-Z]+)/).inject(0.seconds) do |sum, (amount, unit)|
@@ -303,7 +303,7 @@ module ActiveRecord::Filter
         method = unit_for(unit)
 
         unless method
-          raise ActiveRecord::UnkownFilterError.new("Unknown duration unit: #{unit.inspect}")
+          raise ActiveRecord::InvalidFilter.new("Unknown duration unit: #{unit.inspect}")
         end
 
         amount = amount.is_a?(String) ? (amount.include?('.') ? amount.to_f : amount.to_i) : amount
@@ -316,7 +316,7 @@ module ActiveRecord::Filter
         method = unit_for(unit)
 
         unless method
-          raise ActiveRecord::UnkownFilterError.new("Unknown date/time unit: #{unit.inspect}")
+          raise ActiveRecord::InvalidFilter.new("Unknown date/time unit: #{unit.inspect}")
         end
 
         # `beginning_of_second`/`end_of_second` do not exist.

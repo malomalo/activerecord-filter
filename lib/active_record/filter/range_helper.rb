@@ -95,7 +95,7 @@ module ActiveRecord::Filter
       serialized = type.serialize(value)
 
       if serialized.nil? && !value.nil?
-        raise ActiveRecord::UnkownFilterError.new(
+        raise ActiveRecord::InvalidFilter.new(
           "Could not read #{value.inspect} as #{column.name}'s element type (#{type.type})."
         )
       end
@@ -118,7 +118,7 @@ module ActiveRecord::Filter
 
       unknown = hash.keys - RANGE_KEYS
       if unknown.any? || hash.empty?
-        raise ActiveRecord::UnkownFilterError.new(
+        raise ActiveRecord::InvalidFilter.new(
           "Unknown range bound #{unknown.first.inspect} for #{column.name}. " \
           "Expected one or two of #{RANGE_KEYS.map(&:inspect).join(', ')}."
         )
@@ -150,7 +150,7 @@ module ActiveRecord::Filter
       present = keys.keys.select { |key| hash.key?(key) }
       return present.first if present.size <= 1
 
-      raise ActiveRecord::UnkownFilterError.new(
+      raise ActiveRecord::InvalidFilter.new(
         "Conflicting range bounds #{present.map(&:inspect).join(' and ')} for #{column.name}."
       )
     end

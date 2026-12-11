@@ -290,7 +290,7 @@ module ActiveRecord::Filter::PredicateBuilderExtension
         joined = alias_tracker.filter_joined?(relation_trail + [relation.name]) || alias_tracker.filter_joined?(relation_trail + [habtm.name])
         expand_filter_for_relationship(relation, value, relation_trail, alias_tracker, joined: joined)
       else
-        raise ActiveRecord::UnkownFilterError.new("Unkown filter \"#{key}\" for #{klass}.")
+        raise ActiveRecord::InvalidFilter.new("Unkown filter \"#{key}\" for #{klass}.")
       end
     end
 
@@ -337,7 +337,7 @@ module ActiveRecord::Filter::PredicateBuilderExtension
       converted_value = column.array ? Array(value) : value
       attribute.eq(converted_value)
     else
-      raise ActiveRecord::UnkownFilterError.new("Unkown type for #{column}. (type #{value.class})")
+      raise ActiveRecord::InvalidFilter.new("Unkown type for #{column}. (type #{value.class})")
     end
 
   end
