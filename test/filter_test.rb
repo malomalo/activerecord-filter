@@ -47,8 +47,23 @@ class FilterTest < ActiveSupport::TestCase
   end
 
   test '::filter not existant column or filter' do
-    assert_raises(ActiveRecord::UnkownFilterError) do
+    assert_raises(ActiveRecord::InvalidFilter) do
       Property.filter(unkown_column: 1).load
+    end
+  end
+
+  test 'InvalidFilter is rescuable as ActiveRecord::StatementInvalid' do
+    assert ActiveRecord::InvalidFilter < ActiveRecord::StatementInvalid
+
+    error = assert_raises(ActiveRecord::StatementInvalid) do
+      Property.filter(unkown_column: 1).load
+    end
+    assert_kind_of ActiveRecord::InvalidFilter, error
+  end
+
+  test 'UnkownFilterError is a deprecated name for InvalidFilter' do
+    assert_deprecated(/UnkownFilterError is deprecated/, ActiveRecord.deprecator) do
+      assert_same ActiveRecord::InvalidFilter, ActiveRecord::UnkownFilterError
     end
   end
 

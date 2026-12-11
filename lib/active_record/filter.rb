@@ -2,7 +2,7 @@
 
 require 'active_record'
 require 'arel/extensions'
-require 'active_record/filter/unkown_filter_error'
+require 'active_record/filter/invalid_filter'
 
 module ActiveRecord::Filter
 
